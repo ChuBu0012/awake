@@ -104,6 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     @objc private func toggleAwakeFromMenu() {
+        if model.shouldPromptForLidOnTurnOn, !popover.isShown, settingsWindow?.isVisible != true {
+            togglePopover()
+            model.lidPromptDontAskAgain = false
+            model.showingLidPrompt = true
+            return
+        }
         model.toggleAwake()
     }
 

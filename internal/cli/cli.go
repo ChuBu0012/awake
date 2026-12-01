@@ -55,6 +55,7 @@ type Status struct {
 	ClamshellTimedOut bool           `json:"clamshell_timed_out,omitempty"`
 	BatteryGuard      bool           `json:"battery_guard_enabled"`
 	LidSupport        bool           `json:"lid_support_enabled"`
+	LidSessionActive  bool           `json:"lid_session_active,omitempty"`
 	SnoozedUntil      *time.Time     `json:"snoozed_until,omitempty"`
 	Requests          []domain.Lease `json:"requests"`
 	Rules             []domain.Rule  `json:"rules"`
@@ -129,6 +130,7 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 func (c *CLI) on(ctx context.Context, args []string) error {
 	duration := time.Duration(0)
 	var owner *domain.ProcessID
+	lidSession := false
 	if len(args) > 0 && !strings.HasPrefix(args[0], "--") {
 		parsed, err := ParseDuration(args[0])
 		if err != nil {
@@ -137,21 +139,29 @@ func (c *CLI) on(ctx context.Context, args []string) error {
 		duration = parsed
 		args = args[1:]
 	}
-	if len(args) > 0 {
-		if len(args) != 2 || args[0] != "--owner-pid" {
-			return fmt.Errorf("usage: awake on [duration] [--owner-pid PID]")
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--owner-pid":
+			if i+1 >= len(args) {
+				return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session]")
+			}
+			pid, err := parsePID(args[i+1])
+			if err != nil {
+				return err
+			}
+			identity, _, err := c.identity.ProcessIdentity(ctx, pid)
+			if err != nil {
+				return fmt.Errorf("resolve manual request owner: %w", err)
+			}
+			owner = &identity
+			i++
+		case "--lid-session":
+			lidSession = true
+		default:
+			return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session]")
 		}
-		pid, err := parsePID(args[1])
-		if err != nil {
-			return err
-		}
-		identity, _, err := c.identity.ProcessIdentity(ctx, pid)
-		if err != nil {
-			return fmt.Errorf("resolve manual request owner: %w", err)
-		}
-		owner = &identity
 	}
-	if err := c.coordinator.ActivateManual(ctx, duration, owner); err != nil {
+	if err := c.coordinator.ActivateManualWithLid(ctx, duration, owner, lidSession); err != nil {
 		return err
 	}
 	result, err := c.coordinator.Tick(ctx)
@@ -427,12 +437,20 @@ func statusFrom(state domain.State, evaluation domain.Evaluation) Status {
 		}
 		rules[i] = r
 	}
+	lidSessionActive := false
+	for _, req := range evaluation.Requests {
+		if req.LidSupport {
+			lidSessionActive = true
+			break
+		}
+	}
 	return Status{
 		Active:            evaluation.Effective,
 		BatterySuppressed: evaluation.BatterySuppressed,
 		ClamshellTimedOut: evaluation.ClamshellTimedOut,
 		BatteryGuard:      state.BatteryGuardEnabled,
 		LidSupport:        state.LidSupportEnabled,
+		LidSessionActive:  lidSessionActive,
 		SnoozedUntil:      snoozedUntil,
 		Requests:          append([]domain.Lease{}, evaluation.Requests...),
 		Rules:             rules,
@@ -512,7 +530,7 @@ func (c *CLI) printStatus(status Status) {
 
 func (c *CLI) help() {
 	fmt.Fprintln(c.stdout, "Awake — local sleep prevention")
-	fmt.Fprintln(c.stdout, "  awake on [duration] [--owner-pid PID]")
+	fmt.Fprintln(c.stdout, "  awake on [duration] [--owner-pid PID] [--lid-session]")
 	fmt.Fprintln(c.stdout, "  awake off")
 	fmt.Fprintln(c.stdout, "  awake status [--json]")
 	fmt.Fprintln(c.stdout, "  awake run <command> [args...]")

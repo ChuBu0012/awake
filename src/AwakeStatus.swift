@@ -6,10 +6,20 @@ struct AwakeStatus: Decodable, Equatable {
         let source: String
         let reason: String
         let expiresAt: Date?
+        let lidSupport: Bool?
+
+        init(id: String, source: String, reason: String, expiresAt: Date?, lidSupport: Bool? = nil) {
+            self.id = id
+            self.source = source
+            self.reason = reason
+            self.expiresAt = expiresAt
+            self.lidSupport = lidSupport
+        }
 
         enum CodingKeys: String, CodingKey {
             case id, source, reason
             case expiresAt = "expires_at"
+            case lidSupport = "lid_support"
         }
     }
 
@@ -44,6 +54,7 @@ struct AwakeStatus: Decodable, Equatable {
     let clamshellTimedOut: Bool?
     let batteryGuardEnabled: Bool
     let lidSupportEnabled: Bool
+    let lidSessionActive: Bool?
     let snoozedUntil: Date?
     let requests: [Lease]
     let rules: [Rule]
@@ -55,6 +66,7 @@ struct AwakeStatus: Decodable, Equatable {
         clamshellTimedOut: Bool? = nil,
         batteryGuardEnabled: Bool,
         lidSupportEnabled: Bool,
+        lidSessionActive: Bool? = nil,
         snoozedUntil: Date?,
         requests: [Lease],
         rules: [Rule],
@@ -65,6 +77,7 @@ struct AwakeStatus: Decodable, Equatable {
         self.clamshellTimedOut = clamshellTimedOut
         self.batteryGuardEnabled = batteryGuardEnabled
         self.lidSupportEnabled = lidSupportEnabled
+        self.lidSessionActive = lidSessionActive
         self.snoozedUntil = snoozedUntil
         self.requests = requests
         self.rules = rules
@@ -77,6 +90,7 @@ struct AwakeStatus: Decodable, Equatable {
         case clamshellTimedOut = "clamshell_timed_out"
         case batteryGuardEnabled = "battery_guard_enabled"
         case lidSupportEnabled = "lid_support_enabled"
+        case lidSessionActive = "lid_session_active"
         case snoozedUntil = "snoozed_until"
         case recoveryPending = "recovery_pending"
     }
@@ -92,6 +106,10 @@ struct AwakeStatus: Decodable, Equatable {
 
     var isManualActive: Bool {
         manualLease != nil
+    }
+
+    var isLidSessionActive: Bool {
+        !lidSupportEnabled && (lidSessionActive == true || manualLease?.lidSupport == true)
     }
 
     var activeReasonSummary: String {

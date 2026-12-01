@@ -476,3 +476,46 @@ func TestVerifyCommand(t *testing.T) {
 		t.Errorf("verify output missing header: %s", output)
 	}
 }
+
+func TestOnWithLidSessionFlagAndStatusJSON(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	if err := app.Run(context.Background(), []string{"on", "1h", "--lid-session"}); err != nil {
+		t.Fatalf("awake on --lid-session failed: %v", err)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"status", "--json"}); err != nil {
+		t.Fatalf("awake status --json failed: %v", err)
+	}
+	var st Status
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode status json: %v", err)
+	}
+	if !st.Active || !st.LidSessionActive || st.LidSupport {
+		t.Fatalf("unexpected status after --lid-session: %+v", st)
+	}
+
+	if err := app.Run(context.Background(), []string{"off"}); err != nil {
+		t.Fatalf("awake off failed: %v", err)
+	}
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"status", "--json"}); err != nil {
+		t.Fatalf("awake status --json after off failed: %v", err)
+	}
+	var stOff Status
+	if err := json.Unmarshal(outBuf.Bytes(), &stOff); err != nil {
+		t.Fatalf("decode status json after off: %v", err)
+	}
+	if stOff.Active || stOff.LidSessionActive {
+		t.Fatalf("expected inactive and lid_session_active=false after off: %+v", stOff)
+	}
+}

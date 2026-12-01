@@ -45,13 +45,17 @@ func (c *Coordinator) Read() (domain.State, error) {
 }
 
 func (c *Coordinator) ActivateManual(ctx context.Context, duration time.Duration, owner *domain.ProcessID) error {
+	return c.ActivateManualWithLid(ctx, duration, owner, false)
+}
+
+func (c *Coordinator) ActivateManualWithLid(ctx context.Context, duration time.Duration, owner *domain.ProcessID, lidSupport bool) error {
 	if duration < 0 {
 		return fmt.Errorf("duration cannot be negative")
 	}
 	now := c.now()
 	return c.state.Update(ctx, func(state *domain.State) error {
 		removeSource(state, domain.SourceManual)
-		lease := domain.Lease{ID: "manual", Source: domain.SourceManual, Reason: "Manual On"}
+		lease := domain.Lease{ID: "manual", Source: domain.SourceManual, Reason: "Manual On", LidSupport: lidSupport}
 		if duration > 0 {
 			lease.ExpiresAt = now.Add(duration)
 		}
@@ -195,6 +199,11 @@ func (c *Coordinator) SetBatteryGuard(ctx context.Context, enabled bool) error {
 func (c *Coordinator) SetLidSupport(ctx context.Context, enabled bool) error {
 	return c.state.Update(ctx, func(state *domain.State) error {
 		state.LidSupportEnabled = enabled
+		if !enabled {
+			for i := range state.Leases {
+				state.Leases[i].LidSupport = false
+			}
+		}
 		return nil
 	})
 }
@@ -310,7 +319,7 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 			return err
 		}
 		assertionsSaved = true
-		if err := c.reconcileLid(ctx, state, result.Effective, save); err != nil {
+		if err := c.reconcileLid(ctx, state, result, save); err != nil {
 			return err
 		}
 		return nil
@@ -326,8 +335,17 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 	return result, nil
 }
 
-func (c *Coordinator) reconcileLid(ctx context.Context, state *domain.State, effective bool, save func() error) error {
-	wantDisabled := state.LidSupportEnabled && effective
+func (c *Coordinator) reconcileLid(ctx context.Context, state *domain.State, evaluation domain.Evaluation, save func() error) error {
+	lidRequested := state.LidSupportEnabled
+	if !lidRequested {
+		for _, req := range evaluation.Requests {
+			if req.LidSupport {
+				lidRequested = true
+				break
+			}
+		}
+	}
+	wantDisabled := lidRequested && evaluation.Effective
 	if wantDisabled && state.RecoveryWarning != "" && state.SleepDisabledBaseline == nil {
 		return ErrLidBaseline
 	}

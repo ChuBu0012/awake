@@ -47,40 +47,71 @@ struct AwakePopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            statusHeader
+        ZStack {
+            VStack(alignment: .leading, spacing: 12) {
+                statusHeader
 
-            if let error = model.errorMessage {
-                errorBanner(error)
+                if let error = model.errorMessage {
+                    errorBanner(error)
+                }
+
+                mainActionButton
+
+                durationSection
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                automationsSection
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                batteryGuardRow
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                lidSupportRow
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                footerRow
             }
+            .padding(14)
+            .disabled(model.showingLidPrompt)
 
-            mainActionButton
+            if model.showingLidPrompt {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        model.cancelLidPrompt()
+                    }
 
-            durationSection
-
-            Divider()
-                .padding(.vertical, 2)
-
-            automationsSection
-
-            Divider()
-                .padding(.vertical, 2)
-
-            batteryGuardRow
-
-            Divider()
-                .padding(.vertical, 2)
-
-            lidSupportRow
-
-            Divider()
-                .padding(.vertical, 2)
-
-            footerRow
+                LidPromptModalView(
+                    model: model,
+                    isSheet: false,
+                    onConfirm: { withLid, dontAskAgain in
+                        model.confirmTurnOn(withLidSupport: withLid, dontAskAgain: dontAskAgain)
+                    },
+                    onCancel: {
+                        model.cancelLidPrompt()
+                    }
+                )
+                .padding(14)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
         }
-        .padding(14)
+        .animation(motion, value: model.showingLidPrompt)
         .frame(width: 340, alignment: .top)
-        .onExitCommand(perform: onDismiss)
+        .onExitCommand {
+            if model.showingLidPrompt {
+                model.cancelLidPrompt()
+            } else {
+                onDismiss()
+            }
+        }
     }
 
     // MARK: - Header
@@ -602,35 +633,46 @@ struct AwakePopoverView: View {
 
     // MARK: - Lid-Closed Support Row
     private var lidSupportRow: some View {
-        HStack(spacing: 10) {
+        let isPersistentOn = model.status?.lidSupportEnabled == true
+        let isSessionOn = model.status?.isLidSessionActive == true
+        let isLidOn = isPersistentOn || isSessionOn
+
+        return HStack(spacing: 10) {
             Image(systemName: "laptopcomputer")
                 .font(.system(size: 14))
                 .foregroundColor(.secondary)
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text("Stay Awake When Lid Closed")
+                    Text("Keep Running With Lid Closed")
                         .font(.system(size: 12, weight: .medium))
-                    if model.sudoersConfigured && model.status?.lidSupportEnabled == true && isActive {
+                    if isPersistentOn && isActive {
                         Text("Active")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundColor(.green)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.12), in: Capsule())
+                    } else if isSessionOn && isActive {
+                        Text("This Session")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
                     }
                 }
-                Text("Keep tasks running even when you fold your MacBook screen")
+                Text("Continue tasks even when your MacBook lid is closed")
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)
             }
 
             Spacer()
 
-            if model.sudoersConfigured {
+            if model.sudoersConfigured || isSessionOn {
                 Toggle("", isOn: Binding(
-                    get: { model.status?.lidSupportEnabled == true },
-                    set: { _ in model.toggleLidSupport() }
+                    get: { isLidOn },
+                    set: { model.setLidSupport($0) }
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()

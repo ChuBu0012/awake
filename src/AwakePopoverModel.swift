@@ -84,6 +84,13 @@ final class AwakePopoverModel: ObservableObject {
     @Published private(set) var remainingSeconds = 0
     @Published private(set) var timeRemainingFormatted: String?
     @Published private(set) var isThermalThrottled = false
+    @Published var showingLidPrompt = false
+    @Published var lidPromptDontAskAgain = false
+    @Published var skipLidPromptOnTurnOn: Bool = UserDefaults.standard.bool(forKey: "awake.skipLidPromptOnTurnOn") {
+        didSet {
+            UserDefaults.standard.set(skipLidPromptOnTurnOn, forKey: "awake.skipLidPromptOnTurnOn")
+        }
+    }
     @Published var errorMessage: String?
 
     private let workQueue = DispatchQueue(label: "app.awake.cli", qos: .userInitiated)
@@ -174,6 +181,10 @@ final class AwakePopoverModel: ObservableObject {
         }
     }
 
+    var shouldPromptForLidOnTurnOn: Bool {
+        status?.isManualActive != true && status?.lidSupportEnabled != true && !skipLidPromptOnTurnOn
+    }
+
     func toggleAwake(ownerPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
         guard !isBusy else { return }
 
@@ -182,9 +193,69 @@ final class AwakePopoverModel: ObservableObject {
             return
         }
 
+        if shouldPromptForLidOnTurnOn {
+            lidPromptDontAskAgain = false
+            showingLidPrompt = true
+            return
+        }
+
+        turnOnAwake(withLidSupport: false, ownerPID: ownerPID)
+    }
+
+    func cancelLidPrompt() {
+        showingLidPrompt = false
+        lidPromptDontAskAgain = false
+    }
+
+    func confirmTurnOn(withLidSupport: Bool, dontAskAgain: Bool, ownerPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
+        showingLidPrompt = false
+        lidPromptDontAskAgain = false
+        if dontAskAgain {
+            skipLidPromptOnTurnOn = true
+        }
+
+        guard withLidSupport else {
+            turnOnAwake(withLidSupport: false, ownerPID: ownerPID)
+            return
+        }
+
+        if sudoersConfigured {
+            turnOnAwake(withLidSupport: true, ownerPID: ownerPID)
+            return
+        }
+
+        isBusy = true
+        errorMessage = nil
+        PermissionManager.configureSudoers { [weak self] result in
+            guard let self else { return }
+            self.isBusy = false
+            switch result {
+            case .success:
+                self.checkSudoersStatus()
+                self.turnOnAwake(withLidSupport: true, ownerPID: ownerPID)
+            case .failure(let error):
+                let warning: String
+                if case .cancelled = error {
+                    warning = "Awake is on, but closed-lid mode was not enabled because authorization was cancelled."
+                } else {
+                    warning = "Awake is on, but closed-lid mode could not be enabled: \(error.localizedDescription)"
+                }
+                self.turnOnAwake(withLidSupport: false, ownerPID: ownerPID, warningBanner: warning)
+            }
+        }
+    }
+
+    func turnOnAwake(withLidSupport: Bool, ownerPID: Int32 = ProcessInfo.processInfo.processIdentifier, warningBanner: String? = nil) {
         var arguments = ["on", currentDuration > 0 ? "\(currentDuration)s" : "indefinite"]
         arguments += ["--owner-pid", "\(ownerPID)"]
-        performAction(arguments)
+        if withLidSupport {
+            arguments.append("--lid-session")
+        }
+        performAction(arguments) { [weak self] in
+            if let warningBanner, self?.errorMessage == nil {
+                self?.errorMessage = warningBanner
+            }
+        }
     }
 
     func selectDuration(_ seconds: Int, ownerPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
@@ -192,7 +263,11 @@ final class AwakePopoverModel: ObservableObject {
         guard status?.requests.contains(where: { $0.source == "manual" }) == true else { return }
         guard !isBusy else { return }
         let duration = seconds > 0 ? "\(seconds)s" : "indefinite"
-        performAction(["on", duration, "--owner-pid", "\(ownerPID)"])
+        var arguments = ["on", duration, "--owner-pid", "\(ownerPID)"]
+        if status?.isLidSessionActive == true {
+            arguments.append("--lid-session")
+        }
+        performAction(arguments)
     }
 
     func toggleBatteryGuard() {
@@ -202,8 +277,12 @@ final class AwakePopoverModel: ObservableObject {
     }
 
     func toggleLidSupport() {
+        let currentlyOn = (status?.lidSupportEnabled == true || status?.isLidSessionActive == true)
+        setLidSupport(!currentlyOn)
+    }
+
+    func setLidSupport(_ enabled: Bool) {
         guard !isBusy else { return }
-        let enabled = status?.lidSupportEnabled != true
         performAction(["set", "lid-support", enabled ? "on" : "off"])
     }
 

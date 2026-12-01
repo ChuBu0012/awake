@@ -91,6 +91,32 @@ struct AwakeStatusTests {
         expect(clamshellTimedOutStatus.activeReasonSummary == "Paused by Backpack Clamshell limit (2h)", "backpack clamshell timeout must be reported")
         expect(clamshellTimedOutStatus.clamshellTimedOut == true, "clamshellTimedOut must be preserved")
 
+        let sessionLidStatus = AwakeStatus(
+            active: true,
+            batterySuppressed: false,
+            batteryGuardEnabled: true,
+            lidSupportEnabled: false,
+            lidSessionActive: true,
+            snoozedUntil: nil,
+            requests: [AwakeStatus.Lease(id: "manual", source: "manual", reason: "Manual On", expiresAt: nil, lidSupport: true)],
+            rules: [],
+            recoveryPending: false
+        )
+        expect(sessionLidStatus.isLidSessionActive, "isLidSessionActive must be true when lidSessionActive is true and persistent lidSupportEnabled is false")
+
+        let persistentLidStatus = AwakeStatus(
+            active: true,
+            batterySuppressed: false,
+            batteryGuardEnabled: true,
+            lidSupportEnabled: true,
+            lidSessionActive: true,
+            snoozedUntil: nil,
+            requests: [AwakeStatus.Lease(id: "manual", source: "manual", reason: "Manual On", expiresAt: nil, lidSupport: true)],
+            rules: [],
+            recoveryPending: false
+        )
+        expect(!persistentLidStatus.isLidSessionActive, "isLidSessionActive must be false when persistent lidSupportEnabled is already true")
+
         print("AwakeStatusTests: all checks passed")
     }
 

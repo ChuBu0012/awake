@@ -22,11 +22,12 @@ const (
 )
 
 type Lease struct {
-	ID        string    `json:"id"`
-	Source    Source    `json:"source"`
-	Reason    string    `json:"reason,omitempty"`
-	ExpiresAt time.Time `json:"expires_at,omitempty"`
-	Owner     ProcessID `json:"owner,omitempty"`
+	ID         string    `json:"id"`
+	Source     Source    `json:"source"`
+	Reason     string    `json:"reason,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at,omitempty"`
+	Owner      ProcessID `json:"owner,omitempty"`
+	LidSupport bool      `json:"lid_support,omitempty"`
 }
 
 type ProcessID struct {

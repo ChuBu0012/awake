@@ -392,6 +392,58 @@ func (f *fakeAdapter) ReadSleepDisabled(context.Context) (bool, error) {
 	return f.sleepDisabled, nil
 }
 
+func TestPerSessionLidSupportRestoresOnOffAndDisable(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := newFakeAdapter(now)
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := New(stateStore, adapter, func() time.Time { return now })
+
+	// Activate manual with per-session lid support while persistent LidSupportEnabled is false.
+	if err := coordinator.ActivateManualWithLid(context.Background(), 0, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !adapter.sleepDisabled {
+		t.Fatal("expected sleepDisabled=true while per-session lid support is active")
+	}
+
+	// Turning Awake off must restore sleepDisabled=false without modifying LidSupportEnabled.
+	if err := coordinator.Off(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.sleepDisabled {
+		t.Fatal("expected sleepDisabled=false after awake off")
+	}
+
+	// Re-activate with per-session lid support, then turn lid-support off explicitly.
+	if err := coordinator.ActivateManualWithLid(context.Background(), 0, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !adapter.sleepDisabled {
+		t.Fatal("expected sleepDisabled=true on second per-session activation")
+	}
+	if err := coordinator.SetLidSupport(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.sleepDisabled {
+		t.Fatal("expected SetLidSupport(false) to clear per-session lid support")
+	}
+}
+
 func (f *fakeAdapter) SetSleepDisabled(_ context.Context, disabled bool) error {
 	if f.setSleepErr != nil {
 		return f.setSleepErr

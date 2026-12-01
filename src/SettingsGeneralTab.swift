@@ -128,35 +128,81 @@ extension AwakeSettingsView {
                 Text("Hardware & Permissions")
                     .font(.headline)
 
+                let isPersistentLidOn = model.status?.lidSupportEnabled == true
+                let isSessionLidOn = model.status?.isLidSessionActive == true
+                let isLidOn = isPersistentLidOn || isSessionLidOn
+
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text("Stay Awake When Lid Closed")
+                            Text("Keep Running With Lid Closed")
                                 .font(.body.weight(.medium))
-                            Text(settingsState.sudoersConfigured ? (model.status?.lidSupportEnabled == true ? (model.status?.active == true ? "✓ Active" : "✓ Enabled") : "Disabled") : "Setup Required")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(settingsState.sudoersConfigured && model.status?.lidSupportEnabled == true ? .green : .secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(settingsState.sudoersConfigured && model.status?.lidSupportEnabled == true ? Color.green.opacity(0.12) : Color.primary.opacity(0.06), in: Capsule())
+                            if !settingsState.sudoersConfigured && !isSessionLidOn {
+                                Text("Setup Required")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            } else if isPersistentLidOn {
+                                Text(model.status?.active == true ? "✓ Active" : "✓ Enabled")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.green)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.12), in: Capsule())
+                            } else if isSessionLidOn {
+                                Text("✓ This Session")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.accentColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            } else {
+                                Text("Disabled")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
                         }
                         Text("Allow background downloads, builds, and AI tasks to continue running when your MacBook lid is closed")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    if !settingsState.sudoersConfigured {
+                    if !settingsState.sudoersConfigured && !isSessionLidOn {
                         Button("Configure Once…", action: settingsState.configureSudoersOnce)
                             .buttonStyle(.borderedProminent)
                     } else {
                         Toggle("", isOn: Binding(
-                            get: { model.status?.lidSupportEnabled == true },
-                            set: { _ in model.toggleLidSupport() }
+                            get: { isLidOn },
+                            set: { model.setLidSupport($0) }
                         ))
                         .toggleStyle(.switch)
                         .labelsHidden()
                         .disabled(model.isBusy)
                     }
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ask about lid-closed mode when turning on")
+                            .font(.body.weight(.medium))
+                        Text("Show a confirmation prompt when turning Awake on if lid-closed mode is not already enabled")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { !model.skipLidPromptOnTurnOn },
+                        set: { model.skipLidPromptOnTurnOn = !$0 }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
                 }
                 .padding(12)
                 .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))

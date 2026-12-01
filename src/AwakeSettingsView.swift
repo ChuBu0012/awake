@@ -35,6 +35,18 @@ struct AwakeSettingsView: View {
         .sheet(isPresented: $settingsState.showingAddRuleSheet) {
             addRuleSheetView
         }
+        .sheet(isPresented: $model.showingLidPrompt) {
+            LidPromptModalView(
+                model: model,
+                isSheet: true,
+                onConfirm: { withLid, dontAskAgain in
+                    model.confirmTurnOn(withLidSupport: withLid, dontAskAgain: dontAskAgain)
+                },
+                onCancel: {
+                    model.cancelLidPrompt()
+                }
+            )
+        }
     }
 
     // MARK: - Tab Picker Bar
