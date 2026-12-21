@@ -90,6 +90,10 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		return c.hold(ctx, args)
 	case "release":
 		return c.release(ctx, args)
+	case "mcp":
+		return c.mcp(ctx, args)
+	case "hooks":
+		return c.hooks(ctx, args)
 	case "test", "verify":
 		return c.verify(ctx)
 	case "stop-automation":
@@ -825,7 +829,9 @@ func (c *CLI) help() {
 	fmt.Fprintln(c.stdout, "  awake status [--json]")
 	fmt.Fprintln(c.stdout, "  awake run <command> [args...]")
 	fmt.Fprintln(c.stdout, "  awake hold <id> [--ttl <duration>]")
-	fmt.Fprintln(c.stdout, "  awake release <id>")
+	fmt.Fprintln(c.stdout, "  awake release <id> [--json]")
+	fmt.Fprintln(c.stdout, "  awake mcp")
+	fmt.Fprintln(c.stdout, "  awake hooks install|uninstall|status claude-code")
 	fmt.Fprintln(c.stdout, "  awake tick [--automation-owner-pid PID] [--bundle-id ID ...]")
 	fmt.Fprintln(c.stdout, "  awake rule app|process|mode|enable|disable|remove ... [--json]")
 	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support|battery-threshold|clamshell-timeout <value> [--json]")
@@ -968,23 +974,35 @@ func (c *CLI) hold(ctx context.Context, args []string) error {
 }
 
 func (c *CLI) release(ctx context.Context, args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: awake release <id>")
+	jsonOutput := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOutput = true
+		} else {
+			filtered = append(filtered, arg)
+		}
 	}
-	id := strings.TrimSpace(args[0])
+	if len(filtered) != 1 {
+		return fmt.Errorf("usage: awake release <id> [--json]")
+	}
+	id := strings.TrimSpace(filtered[0])
 	if id == "" || strings.ContainsAny(id, "\x00\n\r\t") {
-		return fmt.Errorf("invalid release id %q", args[0])
+		return fmt.Errorf("invalid release id %q", filtered[0])
 	}
 	targetID := id
-	if !strings.HasPrefix(targetID, "hold:") {
+	if !strings.HasPrefix(targetID, "hold:") && !strings.HasPrefix(targetID, "run:") {
 		targetID = "hold:" + id
 	}
 	if err := c.coordinator.Release(ctx, targetID); err != nil {
 		return err
 	}
-	_, err := c.coordinator.Tick(ctx)
+	result, err := c.coordinator.Tick(ctx)
 	if err != nil {
 		return err
+	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
 	}
 	fmt.Fprintf(c.stdout, "Released sleep prevention for %q\n", id)
 	return nil

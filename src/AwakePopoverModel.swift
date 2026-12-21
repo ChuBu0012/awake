@@ -396,6 +396,11 @@ final class AwakePopoverModel: ObservableObject {
         performAction(["rule", action, ruleID])
     }
 
+    func releaseLease(_ leaseID: String) {
+        guard !isBusy else { return }
+        performAction(["release", leaseID])
+    }
+
     func endSession() {
         stopCountdownTimer()
         _ = runCLI(["session-end"])
@@ -406,7 +411,7 @@ final class AwakePopoverModel: ObservableObject {
         errorMessage = nil
         var actionArgs = arguments
         if !actionArgs.contains("--json"), let cmd = actionArgs.first,
-           ["on", "start", "off", "stop", "set", "rule", "recover", "tick", "status"].contains(cmd) {
+           ["on", "start", "off", "stop", "set", "rule", "recover", "tick", "status", "release"].contains(cmd) {
             actionArgs.append("--json")
         }
 

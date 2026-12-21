@@ -67,6 +67,13 @@ struct AwakePopoverView: View {
 
                 durationSection
 
+                if !activeCommandLeases.isEmpty {
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    activeHoldsSection
+                }
+
                 Divider()
                     .padding(.vertical, 2)
 
@@ -419,6 +426,65 @@ struct AwakePopoverView: View {
                     .disabled(model.isBusy)
                     .help(item.label)
                     .accessibilityLabel(item.label)
+                }
+            }
+        }
+    }
+
+    private var activeCommandLeases: [AwakeStatus.Lease] {
+        (model.status?.requests ?? []).filter { $0.source == "command" }
+    }
+
+    // MARK: - Active Holds & Commands
+    private var activeHoldsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Active Holds & Commands", systemImage: "terminal.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(activeCommandLeases.count)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+            }
+
+            VStack(spacing: 5) {
+                ForEach(activeCommandLeases, id: \.id) { lease in
+                    HStack(spacing: 8) {
+                        Image(systemName: lease.id.hasPrefix("hold:") ? "pin.fill" : "bolt.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 14)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(lease.reason.isEmpty ? lease.id : lease.reason)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                            if let expires = lease.expiresAt {
+                                let rem = max(0, Int(expires.timeIntervalSinceNow))
+                                Text("Expires in \(AwakeStatus.formatTimeoutMinutes(max(1, (rem + 59) / 60)))")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if lease.id.hasPrefix("hold:") {
+                            Button("Release") {
+                                model.releaseLease(lease.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(model.isBusy)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
         }
