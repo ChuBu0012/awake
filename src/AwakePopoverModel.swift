@@ -91,6 +91,11 @@ final class AwakePopoverModel: ObservableObject {
             UserDefaults.standard.set(skipLidPromptOnTurnOn, forKey: "awake.skipLidPromptOnTurnOn")
         }
     }
+    @Published var globalHotKeyEnabled: Bool = (UserDefaults.standard.object(forKey: "awake.globalHotKeyEnabled") as? Bool ?? true) {
+        didSet {
+            UserDefaults.standard.set(globalHotKeyEnabled, forKey: "awake.globalHotKeyEnabled")
+        }
+    }
     @Published var errorMessage: String?
 
     private let workQueue = DispatchQueue(label: "app.awake.cli", qos: .userInitiated)
@@ -310,6 +315,22 @@ final class AwakePopoverModel: ObservableObject {
         performAction(["set", "clamshell-timeout", value])
     }
 
+    func setDisplayAwake(_ enabled: Bool) {
+        guard !isBusy else { return }
+        performAction(["set", "display-awake", enabled ? "on" : "off"])
+    }
+
+    func setAutomationsACOnly(_ enabled: Bool) {
+        guard !isBusy else { return }
+        performAction(["set", "automations-ac-only", enabled ? "on" : "off"])
+    }
+
+    func toggleSnooze() {
+        guard !isBusy else { return }
+        let arg = (status?.isSnoozed == true) ? "off" : "30m"
+        performAction(["snooze", arg])
+    }
+
     func toggleLidSupport() {
         let currentlyOn = (status?.lidSupportEnabled == true || status?.isLidSessionActive == true)
         setLidSupport(!currentlyOn)
@@ -411,7 +432,7 @@ final class AwakePopoverModel: ObservableObject {
         errorMessage = nil
         var actionArgs = arguments
         if !actionArgs.contains("--json"), let cmd = actionArgs.first,
-           ["on", "start", "off", "stop", "set", "rule", "recover", "tick", "status", "release"].contains(cmd) {
+           ["on", "start", "off", "stop", "set", "rule", "recover", "tick", "status", "release", "snooze"].contains(cmd) {
             actionArgs.append("--json")
         }
 

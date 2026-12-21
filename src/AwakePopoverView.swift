@@ -92,6 +92,11 @@ struct AwakePopoverView: View {
                 Divider()
                     .padding(.vertical, 2)
 
+                displayAwakeRow
+
+                Divider()
+                    .padding(.vertical, 2)
+
                 footerRow
             }
             .padding(14)
@@ -509,6 +514,30 @@ struct AwakePopoverView: View {
 
                 Spacer()
 
+                if let count = model.status?.rules.count, count > 0 {
+                    let snoozed = model.status?.isSnoozed == true
+                    Button {
+                        model.toggleSnooze()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: snoozed ? "play.fill" : "moon.zzz")
+                                .font(.system(size: 9))
+                            Text(snoozed ? "Resume" : "Snooze 30m")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundColor(snoozed ? .orange : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            (snoozed ? Color.orange.opacity(0.14) : Color.primary.opacity(0.04)),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isBusy)
+                    .help(snoozed ? "Resume automation rules now" : "Pause automation rules for 30 minutes")
+                }
+
                 Menu {
                     Button("Add Application Rule…", action: onAddApp)
                     Divider()
@@ -746,6 +775,34 @@ struct AwakePopoverView: View {
                 .controlSize(.small)
                 .help("Grant one-time permission to allow tasks to continue when folding your MacBook screen")
             }
+        }
+    }
+
+    // MARK: - Keep Display Awake Row
+    private var displayAwakeRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max")
+                .font(.system(size: 14))
+                .foregroundColor(.secondary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Keep Display Awake")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Prevent screen from dimming or turning off while active")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { model.status?.displayAwakeEnabled == true },
+                set: { model.setDisplayAwake($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(model.isBusy)
         }
     }
 

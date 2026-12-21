@@ -689,3 +689,62 @@ func TestConfigurableGuardsAndSmartAppRuleModeCLI(t *testing.T) {
 		t.Fatalf("expected switched back to work_process: %+v", st.Rules[0])
 	}
 }
+
+func TestDisplayAwakeACOnlyAndSnoozeCLI(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	if err := app.Run(context.Background(), []string{"set", "display-awake", "on", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var st Status
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.DisplayAwake {
+		t.Fatalf("expected display_awake_enabled=true, got %+v", st)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"set", "automations-ac-only", "on", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.AutomationsACOnly {
+		t.Fatalf("expected automations_ac_only=true, got %+v", st)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"snooze", "30m", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SnoozedUntil == nil || !st.SnoozedUntil.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("expected snoozed_until=%v, got %+v", now.Add(30*time.Minute), st.SnoozedUntil)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"snooze", "off", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SnoozedUntil != nil {
+		t.Fatalf("expected snooze cleared, got %+v", st.SnoozedUntil)
+	}
+}

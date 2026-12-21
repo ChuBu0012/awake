@@ -65,6 +65,8 @@ type State struct {
 	BatteryGuardEnabled         bool                 `json:"battery_guard_enabled"`
 	BatteryGuardThreshold       int                  `json:"battery_guard_threshold,omitempty"`
 	LidSupportEnabled           bool                 `json:"lid_support_enabled,omitempty"`
+	DisplayAwakeEnabled         bool                 `json:"display_awake_enabled,omitempty"`
+	AutomationsACOnly           bool                 `json:"automations_ac_only,omitempty"`
 	ClamshellTimeoutMinutes     *int                 `json:"clamshell_timeout_minutes,omitempty"`
 	SnoozeUntil                 time.Time            `json:"snooze_until,omitempty"`
 	Leases                      []Lease              `json:"leases,omitempty"`
@@ -168,6 +170,9 @@ func Evaluate(state State, input EvaluationInput) Evaluation {
 
 	for _, rule := range state.Rules {
 		if !rule.Enabled || rule.ID == "" || (snoozed && isAutomationRule(rule.Kind)) {
+			continue
+		}
+		if state.AutomationsACOnly && !input.Power.OnAC && isAutomationRule(rule.Kind) {
 			continue
 		}
 		matched := ruleMatches(rule, state, input)

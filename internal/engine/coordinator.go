@@ -40,6 +40,11 @@ type BatchProcessChecker interface {
 	ProcessesAlive(context.Context, []domain.ProcessID) map[domain.ProcessID]bool
 }
 
+// DisplayAssertionAdapter is an optional Adapter extension supporting display-awake assertions.
+type DisplayAssertionAdapter interface {
+	StartAssertionWithDisplay(context.Context, string, *domain.ProcessID, bool) (domain.ProcessID, error)
+}
+
 type Coordinator struct {
 	state   *store.Store
 	adapter Adapter
@@ -247,6 +252,35 @@ func (c *Coordinator) SetLidSupport(ctx context.Context, enabled bool) error {
 	})
 }
 
+func (c *Coordinator) SetDisplayAwake(ctx context.Context, enabled bool) error {
+	return c.state.Update(ctx, func(state *domain.State) error {
+		state.DisplayAwakeEnabled = enabled
+		return nil
+	})
+}
+
+func (c *Coordinator) SetAutomationsACOnly(ctx context.Context, enabled bool) error {
+	return c.state.Update(ctx, func(state *domain.State) error {
+		state.AutomationsACOnly = enabled
+		return nil
+	})
+}
+
+func (c *Coordinator) Snooze(ctx context.Context, duration time.Duration) error {
+	if duration < 0 {
+		return fmt.Errorf("snooze duration cannot be negative")
+	}
+	now := c.now()
+	return c.state.Update(ctx, func(state *domain.State) error {
+		if duration == 0 {
+			state.SnoozeUntil = time.Time{}
+		} else {
+			state.SnoozeUntil = now.Add(duration)
+		}
+		return nil
+	})
+}
+
 func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) (domain.Evaluation, error) {
 	hasObserved := len(observed) > 0
 
@@ -402,13 +436,14 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 			state.ClamshellBatteryActiveSince = time.Time{}
 		}
 
-		// Consolidate assertions by unique owner PID so manual + app/process rules
+		// Consolidate assertions by unique owner PID (+ display flag) so manual + app/process rules
 		// owned by the same menu-bar app share a single caffeinate process.
+		keepDisplay := state.DisplayAwakeEnabled
 		desiredOwners := make(map[string]*domain.ProcessID)
 		if result.Effective {
 			for _, request := range result.Requests {
 				owner := requestOwner(state, request.ID)
-				key := assertionKeyForOwner(owner)
+				key := assertionKeyForOwner(owner, keepDisplay)
 				if _, exists := desiredOwners[key]; !exists {
 					desiredOwners[key] = owner
 				}
@@ -432,10 +467,16 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 			if assertion, ok := state.Assertions[key]; ok && aliveCheck(assertion) {
 				continue
 			}
-			assertion, err := c.adapter.StartAssertion(ctx, key, owner)
-			if err != nil {
+			var assertion domain.ProcessID
+			var startErr error
+			if displayAdapter, ok := c.adapter.(DisplayAssertionAdapter); ok && keepDisplay {
+				assertion, startErr = displayAdapter.StartAssertionWithDisplay(ctx, key, owner, true)
+			} else {
+				assertion, startErr = c.adapter.StartAssertion(ctx, key, owner)
+			}
+			if startErr != nil {
 				_ = save()
-				return fmt.Errorf("start assertion for %s: %w", key, err)
+				return fmt.Errorf("start assertion for %s: %w", key, startErr)
 			}
 			state.Assertions[key] = assertion
 			started = append(started, assertion)
@@ -491,11 +532,15 @@ func (c *Coordinator) buildAliveChecker(ctx context.Context, state *domain.State
 	}
 }
 
-func assertionKeyForOwner(owner *domain.ProcessID) string {
-	if owner == nil || owner.PID <= 0 {
-		return "shared"
+func assertionKeyForOwner(owner *domain.ProcessID, keepDisplay bool) string {
+	base := "shared"
+	if owner != nil && owner.PID > 0 {
+		base = fmt.Sprintf("owner:%d", owner.PID)
 	}
-	return fmt.Sprintf("owner:%d", owner.PID)
+	if keepDisplay {
+		return base + ":display"
+	}
+	return base
 }
 
 func hasEnabledWorkProcessRule(rules []domain.Rule) bool {

@@ -59,6 +59,8 @@ type Status struct {
 	BatteryGuardThreshold   int            `json:"battery_guard_threshold"`
 	LidSupport              bool           `json:"lid_support_enabled"`
 	LidSessionActive        bool           `json:"lid_session_active,omitempty"`
+	DisplayAwake            bool           `json:"display_awake_enabled,omitempty"`
+	AutomationsACOnly       bool           `json:"automations_ac_only,omitempty"`
 	ClamshellTimeoutMinutes int            `json:"clamshell_timeout_minutes"`
 	SnoozedUntil            *time.Time     `json:"snoozed_until,omitempty"`
 	Requests                []domain.Lease `json:"requests"`
@@ -90,6 +92,8 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		return c.hold(ctx, args)
 	case "release":
 		return c.release(ctx, args)
+	case "snooze":
+		return c.snooze(ctx, args)
 	case "mcp":
 		return c.mcp(ctx, args)
 	case "hooks":
@@ -451,6 +455,20 @@ func (c *CLI) set(ctx context.Context, args []string) error {
 		if err := c.coordinator.SetLidSupport(ctx, filtered[1] == "on"); err != nil {
 			return err
 		}
+	case "display-awake":
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set display-awake on|off [--json]")
+		}
+		if err := c.coordinator.SetDisplayAwake(ctx, filtered[1] == "on"); err != nil {
+			return err
+		}
+	case "automations-ac-only":
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set automations-ac-only on|off [--json]")
+		}
+		if err := c.coordinator.SetAutomationsACOnly(ctx, filtered[1] == "on"); err != nil {
+			return err
+		}
 	case "battery-threshold":
 		raw := strings.TrimSuffix(strings.TrimSpace(filtered[1]), "%")
 		pct, err := strconv.Atoi(raw)
@@ -734,6 +752,8 @@ func statusFrom(state domain.State, evaluation domain.Evaluation) Status {
 		BatteryGuardThreshold:   domain.EffectiveBatteryGuardThreshold(state),
 		LidSupport:              state.LidSupportEnabled,
 		LidSessionActive:        lidSessionActive,
+		DisplayAwake:            state.DisplayAwakeEnabled,
+		AutomationsACOnly:       state.AutomationsACOnly,
 		ClamshellTimeoutMinutes: domain.EffectiveClamshellTimeoutMinutes(state),
 		SnoozedUntil:            snoozedUntil,
 		Requests:                append([]domain.Lease{}, evaluation.Requests...),
@@ -830,11 +850,12 @@ func (c *CLI) help() {
 	fmt.Fprintln(c.stdout, "  awake run <command> [args...]")
 	fmt.Fprintln(c.stdout, "  awake hold <id> [--ttl <duration>]")
 	fmt.Fprintln(c.stdout, "  awake release <id> [--json]")
+	fmt.Fprintln(c.stdout, "  awake snooze [duration|off] [--json]")
 	fmt.Fprintln(c.stdout, "  awake mcp")
 	fmt.Fprintln(c.stdout, "  awake hooks install|uninstall|status claude-code")
 	fmt.Fprintln(c.stdout, "  awake tick [--automation-owner-pid PID] [--bundle-id ID ...]")
 	fmt.Fprintln(c.stdout, "  awake rule app|process|mode|enable|disable|remove ... [--json]")
-	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support|battery-threshold|clamshell-timeout <value> [--json]")
+	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support|display-awake|automations-ac-only|battery-threshold|clamshell-timeout <value> [--json]")
 	fmt.Fprintln(c.stdout, "  awake verify")
 	fmt.Fprintln(c.stdout, "  awake setup")
 	fmt.Fprintln(c.stdout, "  awake recover")
@@ -1005,6 +1026,50 @@ func (c *CLI) release(ctx context.Context, args []string) error {
 		return c.writeStatusJSON(result)
 	}
 	fmt.Fprintf(c.stdout, "Released sleep prevention for %q\n", id)
+	return nil
+}
+
+func (c *CLI) snooze(ctx context.Context, args []string) error {
+	jsonOutput := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOutput = true
+		} else {
+			filtered = append(filtered, arg)
+		}
+	}
+	if len(filtered) > 1 {
+		return fmt.Errorf("usage: awake snooze [duration|off] [--json]")
+	}
+	duration := 30 * time.Minute
+	if len(filtered) == 1 {
+		val := strings.ToLower(strings.TrimSpace(filtered[0]))
+		if val == "off" || val == "0" || val == "clear" {
+			duration = 0
+		} else {
+			parsed, err := ParseDuration(val)
+			if err != nil || parsed <= 0 {
+				return fmt.Errorf("invalid snooze duration %q", filtered[0])
+			}
+			duration = parsed
+		}
+	}
+	if err := c.coordinator.Snooze(ctx, duration); err != nil {
+		return err
+	}
+	result, err := c.coordinator.Tick(ctx)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
+	if duration == 0 {
+		fmt.Fprintln(c.stdout, "Automations snooze cleared.")
+	} else {
+		fmt.Fprintf(c.stdout, "Automations snoozed for %v.\n", duration)
+	}
 	return nil
 }
 

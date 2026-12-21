@@ -77,6 +77,8 @@ struct AwakeStatus: Decodable, Equatable {
     let batteryGuardThreshold: Int?
     let lidSupportEnabled: Bool
     let lidSessionActive: Bool?
+    let displayAwakeEnabled: Bool?
+    let automationsACOnly: Bool?
     let clamshellTimeoutMinutes: Int?
     let snoozedUntil: Date?
     let requests: [Lease]
@@ -93,6 +95,8 @@ struct AwakeStatus: Decodable, Equatable {
         batteryGuardThreshold: Int? = nil,
         lidSupportEnabled: Bool,
         lidSessionActive: Bool? = nil,
+        displayAwakeEnabled: Bool? = nil,
+        automationsACOnly: Bool? = nil,
         clamshellTimeoutMinutes: Int? = nil,
         snoozedUntil: Date?,
         requests: [Lease],
@@ -108,6 +112,8 @@ struct AwakeStatus: Decodable, Equatable {
         self.batteryGuardThreshold = batteryGuardThreshold
         self.lidSupportEnabled = lidSupportEnabled
         self.lidSessionActive = lidSessionActive
+        self.displayAwakeEnabled = displayAwakeEnabled
+        self.automationsACOnly = automationsACOnly
         self.clamshellTimeoutMinutes = clamshellTimeoutMinutes
         self.snoozedUntil = snoozedUntil
         self.requests = requests
@@ -125,6 +131,8 @@ struct AwakeStatus: Decodable, Equatable {
         case batteryGuardThreshold = "battery_guard_threshold"
         case lidSupportEnabled = "lid_support_enabled"
         case lidSessionActive = "lid_session_active"
+        case displayAwakeEnabled = "display_awake_enabled"
+        case automationsACOnly = "automations_ac_only"
         case clamshellTimeoutMinutes = "clamshell_timeout_minutes"
         case snoozedUntil = "snoozed_until"
         case recoveryPending = "recovery_pending"

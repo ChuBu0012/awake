@@ -108,6 +108,10 @@ func (a *Adapter) ProcessAlive(id domain.ProcessID) bool {
 }
 
 func (a *Adapter) StartAssertion(ctx context.Context, requestID string, owner *domain.ProcessID) (domain.ProcessID, error) {
+	return a.StartAssertionWithDisplay(ctx, requestID, owner, false)
+}
+
+func (a *Adapter) StartAssertionWithDisplay(ctx context.Context, requestID string, owner *domain.ProcessID, keepDisplay bool) (domain.ProcessID, error) {
 	if strings.TrimSpace(requestID) == "" {
 		return domain.ProcessID{}, fmt.Errorf("assertion request ID is required")
 	}
@@ -118,6 +122,9 @@ func (a *Adapter) StartAssertion(ctx context.Context, requestID string, owner *d
 	args := []string{"__win-hold"}
 	if owner != nil && owner.PID > 0 {
 		args = append(args, "--owner-pid", strconv.Itoa(owner.PID))
+	}
+	if keepDisplay {
+		args = append(args, "--display")
 	}
 	cmd := exec.Command(exePath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}

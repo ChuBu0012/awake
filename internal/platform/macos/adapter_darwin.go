@@ -291,10 +291,17 @@ func (a *Adapter) ProcessAlive(id domain.ProcessID) bool {
 }
 
 func (a *Adapter) StartAssertion(ctx context.Context, requestID string, owner *domain.ProcessID) (domain.ProcessID, error) {
+	return a.StartAssertionWithDisplay(ctx, requestID, owner, false)
+}
+
+func (a *Adapter) StartAssertionWithDisplay(ctx context.Context, requestID string, owner *domain.ProcessID, keepDisplay bool) (domain.ProcessID, error) {
 	if strings.TrimSpace(requestID) == "" {
 		return domain.ProcessID{}, fmt.Errorf("assertion request ID is required")
 	}
 	args := []string{"-i"}
+	if keepDisplay {
+		args = append(args, "-d")
+	}
 	if owner != nil {
 		if owner.PID <= 1 || owner.StartTime == "" || owner.BootID == "" {
 			return domain.ProcessID{}, fmt.Errorf("assertion owner identity is incomplete")

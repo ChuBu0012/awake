@@ -392,3 +392,30 @@ func TestSmartActivityMatchesAppBundlePathPrefixAcrossHelpers(t *testing.T) {
 		t.Fatalf("bundle path prefix must not match sibling directory name, got %#v", resOther)
 	}
 }
+
+func TestAutomationsACOnlySkipsRulesOnBatteryWhileKeepingManualAndCommand(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	state := State{
+		AutomationsACOnly: true,
+		Leases:            []Lease{{ID: "run-1", Source: SourceCommand}},
+		Rules:             []Rule{{ID: "editor", Kind: RuleAppOpen, Enabled: true, BundleID: "com.example.ed"}},
+	}
+
+	onBattery := Evaluate(state, EvaluationInput{
+		Now:           now,
+		Power:         PowerState{OnAC: false, BatteryPercent: 80, BatteryKnown: true},
+		OpenBundleIDs: []string{"com.example.ed"},
+	})
+	if !onBattery.Effective || len(onBattery.Requests) != 1 || onBattery.Requests[0].ID != "run-1" {
+		t.Fatalf("on battery with AC-only automations should skip app rule but keep command lease, got %#v", onBattery)
+	}
+
+	onAC := Evaluate(state, EvaluationInput{
+		Now:           now,
+		Power:         PowerState{OnAC: true, BatteryPercent: 80, BatteryKnown: true},
+		OpenBundleIDs: []string{"com.example.ed"},
+	})
+	if !onAC.Effective || len(onAC.Requests) != 2 {
+		t.Fatalf("on AC should evaluate both app rule and command lease, got %#v", onAC)
+	}
+}

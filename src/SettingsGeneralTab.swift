@@ -280,6 +280,62 @@ extension AwakeSettingsView {
                 }
                 .padding(12)
                 .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep Display Awake")
+                            .font(.body.weight(.medium))
+                        Text("Prevent display from dimming or sleeping while Awake is active (caffeinate -d)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { model.status?.displayAwakeEnabled == true },
+                        set: { model.setDisplayAwake($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(model.isBusy)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Run Automations Only on AC Power")
+                            .font(.body.weight(.medium))
+                        Text("Pause app and process rules automatically when unplugged from power")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { model.status?.automationsACOnly == true },
+                        set: { model.setAutomationsACOnly($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(model.isBusy)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Global Shortcut (⌥⌘A)")
+                            .font(.body.weight(.medium))
+                        Text("Toggle Awake from any app without opening the menu bar (no Accessibility permission required)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $model.globalHotKeyEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }

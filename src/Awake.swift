@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let model = AwakePopoverModel()
     private var statusObservation: AnyCancellable?
     private var thermalObservation: AnyCancellable?
+    private var hotKeyObservation: AnyCancellable?
+    private var globalHotKey: GlobalHotKeyManager?
     private var lastPopoverCloseTime: TimeInterval = 0
     private var globalEventMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -53,6 +55,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             guard let self else { return }
             self.updateStatusItem(for: self.model.status)
         }
+        globalHotKey = GlobalHotKeyManager { [weak self] in
+            self?.toggleAwakeFromMenu()
+        }
+        hotKeyObservation = model.$globalHotKeyEnabled.sink { [weak self] enabled in
+            if enabled {
+                self?.globalHotKey?.register()
+            } else {
+                self?.globalHotKey?.unregister()
+            }
+        }
         updateStatusItem(for: model.status)
 
         configureEventObservers()
@@ -77,6 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         powerObserver = nil
         stateWatcher?.stop()
         stateWatcher = nil
+        globalHotKey?.unregister()
+        globalHotKey = nil
         stopEventMonitor()
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -332,6 +346,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     @objc private func statusBarButtonClicked(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+            toggleAwakeFromMenu()
+            return
+        }
         togglePopover()
     }
 
