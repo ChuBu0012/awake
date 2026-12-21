@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"awake/internal/domain"
+	"awake/internal/platform"
 )
 
 type Runner interface {
@@ -36,6 +37,17 @@ type Adapter struct {
 
 func New() *Adapter {
 	return &Adapter{runner: execRunner{}, signal: syscall.Kill, useNativeBootID: true}
+}
+
+func (a *Adapter) Capabilities() platform.Capabilities {
+	return platform.Capabilities{
+		OS:                    "darwin",
+		IdleEngine:            "/usr/bin/caffeinate",
+		LidSupportSupported:   true,
+		LidSupportMethod:      "sudo /usr/bin/pmset -a disablesleep 0|1",
+		BatterySupported:      true,
+		DisplayAwakeSupported: true,
+	}
 }
 
 func NewWithRunner(runner Runner) *Adapter {

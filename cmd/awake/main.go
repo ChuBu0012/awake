@@ -13,7 +13,6 @@ import (
 
 	"awake/internal/cli"
 	"awake/internal/engine"
-	"awake/internal/platform/macos"
 	"awake/internal/store"
 )
 
@@ -22,6 +21,17 @@ func main() {
 }
 
 func run(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if handled, err := runInternalPlatformCommand(ctx, args); handled {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Awake: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Awake: resolve home directory: %v\n", err)
@@ -37,11 +47,9 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "Awake: open state: %v\n", err)
 		return 2
 	}
-	adapter := macos.New()
+	adapter := newPlatformAdapter()
 	coordinator := engine.New(stateStore, adapter, nil)
 	application := cli.New(coordinator, adapter, commandRunner{}, os.Stdout, os.Stderr)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if err := application.Run(ctx, args); err != nil {
 		var exitErr cli.ExitError
 		if errors.As(err, &exitErr) {

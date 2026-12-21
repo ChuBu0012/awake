@@ -16,6 +16,7 @@ import (
 
 	"awake/internal/domain"
 	"awake/internal/engine"
+	"awake/internal/platform"
 )
 
 type IdentityProvider interface {
@@ -750,19 +751,23 @@ func (c *CLI) verify(ctx context.Context) error {
 	status := statusFrom(state, evaluation)
 	fmt.Fprintln(c.stdout, "Awake System Sleep Verification:")
 	if status.Active {
-		fmt.Fprintln(c.stdout, "  Status: ACTIVE (macOS is currently prevented from sleeping)")
+		fmt.Fprintln(c.stdout, "  Status: ACTIVE (system is currently prevented from sleeping)")
 	} else {
 		fmt.Fprintln(c.stdout, "  Status: INACTIVE (normal system sleep behavior)")
 	}
-	fmt.Fprintln(c.stdout, "  Native Engine: /usr/bin/caffeinate (runs without root or sudo permissions)")
+	if cp, ok := c.identity.(platform.CapabilityProvider); ok {
+		caps := cp.Capabilities()
+		fmt.Fprintf(c.stdout, "  Platform: %s (Idle Engine: %s)\n", caps.OS, caps.IdleEngine)
+		fmt.Fprintf(c.stdout, "  Lid-Closed Support: %v (%s)\n", caps.LidSupportSupported, caps.LidSupportMethod)
+		fmt.Fprintf(c.stdout, "  Display Awake Support: %v | Battery Guard Support: %v\n", caps.DisplayAwakeSupported, caps.BatterySupported)
+	} else {
+		fmt.Fprintln(c.stdout, "  Native Engine: /usr/bin/caffeinate (runs without root or sudo permissions)")
+	}
 	fmt.Fprintf(c.stdout, "  Active Requests: %d\n", len(status.Requests))
 	for _, req := range status.Requests {
 		fmt.Fprintf(c.stdout, "    - %s (%s)\n", req.Reason, req.Source)
 	}
 	fmt.Fprintf(c.stdout, "  Active Rules: %d\n", len(status.Rules))
-	fmt.Fprintln(c.stdout, "  Clamshell Support (Lid-closed): sudo /usr/bin/pmset -a disablesleep 0|1")
-	fmt.Fprintln(c.stdout, "To inspect live macOS kernel power assertions directly, run:")
-	fmt.Fprintln(c.stdout, "  pmset -g assertions")
 	return nil
 }
 
