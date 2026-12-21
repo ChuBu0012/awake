@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ChuBu0012/awake/releases"><img src="https://img.shields.io/badge/release-v1.0.0-blue.svg?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/ChuBu0012/awake/releases"><img src="https://img.shields.io/badge/release-v1.2.0-blue.svg?style=flat-square" alt="Release v1.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey.svg?style=flat-square" alt="macOS 12+">
   <img src="https://img.shields.io/badge/architecture-Universal%20(Apple%20Silicon%20%2F%20Intel)-orange.svg?style=flat-square" alt="Universal Apple Silicon / Intel">

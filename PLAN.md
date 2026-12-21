@@ -1,7 +1,9 @@
 # PLAN.md — แผนปรับปรุง Awake (macOS, Open Source, ไม่มีค่าใช้จ่าย)
 
-อัปเดตล่าสุด: 2026-11-22
+อัปเดตล่าสุด: 2026-12-21
 ขอบเขต: macOS เท่านั้น (ยังไม่รวม Linux/Windows)
+
+> **สถานะล่าสุด (v1.2.0):** งาน macOS ครบทั้ง **Performance & Reliability Hardening**, **Milestone 1 (Daily UX: Configurable Battery Guard % / Clamshell Timeout / Smart Activity UI ด้วย `.app` bundle path + Custom Process)** และ **Milestone 2 (Universal `arm64+x86_64` Build, CI `-race`/`govulncheck`, Auto Release workflow + SHA-256, `docs/RECOVERY.md`, `PRIVACY.md`, `Formula/awake.rb`, `clean-run.sh --yes`)** เรียบร้อยแล้ว ขั้นถัดไปคือ **Milestone 3 (Cross-Platform CLI: Linux `systemd-logind` + Windows `SetThreadExecutionState`)** และฟีเจอร์ชุด `v1.3`
 
 ## เป้าหมาย
 

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ChuBu0012/awake/releases"><img src="https://img.shields.io/badge/release-v1.0.0-blue.svg?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/ChuBu0012/awake/releases"><img src="https://img.shields.io/badge/release-v1.2.0-blue.svg?style=flat-square" alt="Release v1.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey.svg?style=flat-square" alt="macOS 12+">
   <img src="https://img.shields.io/badge/architecture-Universal%20(Apple%20Silicon%20%2F%20Intel)-orange.svg?style=flat-square" alt="Universal Apple Silicon / Intel">
@@ -132,9 +132,9 @@ This builds the native app to `~/Applications` and installs the CLI to `~/.local
 
 - **Zero sudo for normal use**: Standard sleep prevention uses native macOS power assertions (`/usr/bin/caffeinate`) with normal user permissions.
 - **Lid-closed support**: Keeps long-running builds, downloads, and AI agent workflows active when your MacBook screen is folded down.
-- **Smart worker detection**: Monitors specified developer tools (VS Code, Cursor, Node, Python, Xcode, Docker) and only holds sleep while they are actively computing. Releases sleep immediately when the process exits.
-- **Backpack protection**: Hard 2-hour safety limit when operating on battery with the lid closed to prevent overheating and battery depletion in bags.
-- **Battery & thermal guards**: Automatically suspends sleep lock below 20% battery or during high hardware thermal states.
+- **Smart worker detection**: Monitors installed apps (including all helper processes inside `.app` bundles) or custom CLI processes, holding sleep only while actively computing (>5% CPU) with 1-click switching between *Working >5%* and *App is open*.
+- **Configurable safety guards**: Customize Battery Guard threshold (`5–80%`, default `20%`), Backpack Clamshell battery timeout (`30m`–`8h` or Unlimited, default `2h`), and automatic Thermal Guard pause/resume.
+- **Recovery & privacy docs**: See [docs/RECOVERY.md](docs/RECOVERY.md) and [PRIVACY.md](PRIVACY.md) for crash-recovery commands and offline privacy guarantees.
 - **Menu bar popover & shortcuts**: Real-time timer countdown, current sleep status reason, and native shortcuts (<kbd>⌘</kbd><kbd>T</kbd> toggle, <kbd>⌘</kbd><kbd>,</kbd> settings, <kbd>⌘</kbd><kbd>Q</kbd> quit).
 - **100% private**: No network access, no telemetry, no analytics.
 
