@@ -47,10 +47,10 @@ func TestManualOffClearsManualWhileAutomationContinues(t *testing.T) {
 	if !result.Effective || len(result.Requests) != 2 {
 		t.Fatalf("post-Off result = %#v, want command lease and automation to remain effective", result)
 	}
-	if _, exists := adapter.running["rule:agent"]; !exists {
-		t.Fatal("manual Off unexpectedly stopped the active automation rule")
+	if _, exists := adapter.running["owner:42"]; !exists {
+		t.Fatal("manual Off unexpectedly stopped the active automation rule assertion")
 	}
-	if _, exists := adapter.running["run-1"]; !exists {
+	if _, exists := adapter.running["shared"]; !exists {
 		t.Fatal("manual Off stopped the explicit command assertion")
 	}
 	for _, req := range result.Requests {
@@ -218,7 +218,7 @@ func TestLidSetupFailureFallsBackToIdleAssertion(t *testing.T) {
 	if !result.Effective {
 		t.Fatal("assertion should remain effective with standard caffeinate")
 	}
-	if _, exists := adapter.running["manual-1"]; !exists {
+	if _, exists := adapter.running["shared"]; !exists {
 		t.Fatal("failed optional lid setup stopped the user-space idle assertion")
 	}
 	state, err := stateStore.Read()
@@ -450,4 +450,172 @@ func (f *fakeAdapter) SetSleepDisabled(_ context.Context, disabled bool) error {
 	}
 	f.sleepDisabled = disabled
 	return nil
+}
+
+func TestCoordinatorConsolidatesAssertionsByOwnerPID(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := newFakeAdapter(now)
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := New(stateStore, adapter, func() time.Time { return now })
+	appOwner := domain.ProcessID{PID: 42, StartTime: "menu-app", BootID: "boot"}
+	if err := coordinator.SetAutomationOwner(context.Background(), appOwner); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.SetRule(context.Background(), domain.Rule{ID: "app1", Kind: domain.RuleAppOpen, Enabled: true, BundleID: "com.example.one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.SetRule(context.Background(), domain.Rule{ID: "app2", Kind: domain.RuleAppOpen, Enabled: true, BundleID: "com.example.two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.ActivateManual(context.Background(), 0, &appOwner); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := coordinator.Tick(context.Background(), domain.Observation{
+		OpenBundleIDs: []string{"com.example.one", "com.example.two"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Effective || len(res.Requests) != 3 {
+		t.Fatalf("expected 3 active requests, got %#v", res)
+	}
+	if len(adapter.running) != 1 {
+		t.Fatalf("manual + 2 app rules with same owner PID should share 1 caffeinate assertion, got %#v", adapter.running)
+	}
+	initialAssertion := adapter.running["owner:42"]
+
+	// Turning Manual Off while app rules remain active must keep the exact same caffeinate PID running.
+	if err := coordinator.Off(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Tick(context.Background(), domain.Observation{
+		OpenBundleIDs: []string{"com.example.one"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := adapter.running["owner:42"]; got != initialAssertion {
+		t.Fatalf("expected existing assertion %+v to stay alive without churn, got %+v", initialAssertion, got)
+	}
+}
+
+func TestThermalGuardPausesAndResumesAllSourcesAndRestoresLid(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := newFakeAdapter(now)
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := New(stateStore, adapter, func() time.Time { return now })
+	appOwner := domain.ProcessID{PID: 42, StartTime: "menu-app", BootID: "boot"}
+	if err := coordinator.SetAutomationOwner(context.Background(), appOwner); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.SetLidSupport(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.AddLease(context.Background(), domain.Lease{ID: "run-1", Source: domain.SourceCommand}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active before thermal throttling
+	hot := false
+	res, err := coordinator.Tick(context.Background(), domain.Observation{ThermalThrottled: &hot})
+	if err != nil || !res.Effective || !adapter.sleepDisabled || len(adapter.running) != 1 {
+		t.Fatalf("before heat: res=%#v sleepDisabled=%v running=%#v err=%v", res, adapter.sleepDisabled, adapter.running, err)
+	}
+
+	// Thermal throttled -> stops assertions & restores SleepDisabled without dropping lease
+	hot = true
+	resHot, err := coordinator.Tick(context.Background(), domain.Observation{ThermalThrottled: &hot})
+	if err != nil || resHot.Effective || !resHot.ThermalSuppressed || len(resHot.Requests) != 1 {
+		t.Fatalf("while hot: res=%#v err=%v", resHot, err)
+	}
+	if adapter.sleepDisabled || len(adapter.running) != 0 {
+		t.Fatalf("thermal guard must restore sleepDisabled and stop assertions: sleepDisabled=%v running=%#v", adapter.sleepDisabled, adapter.running)
+	}
+
+	// Cooling down -> resumes assertions & re-applies SleepDisabled
+	hot = false
+	resCool, err := coordinator.Tick(context.Background(), domain.Observation{ThermalThrottled: &hot})
+	if err != nil || !resCool.Effective || resCool.ThermalSuppressed || !adapter.sleepDisabled || len(adapter.running) != 1 {
+		t.Fatalf("after cooling: res=%#v sleepDisabled=%v running=%#v err=%v", resCool, adapter.sleepDisabled, adapter.running, err)
+	}
+
+	// If app dies while thermally throttled, ThermalThrottled must auto-clear so CLI leases resume
+	hot = true
+	if _, err := coordinator.Tick(context.Background(), domain.Observation{ThermalThrottled: &hot}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.EndSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	resAfterQuit, err := coordinator.Tick(context.Background())
+	if err != nil || !resAfterQuit.Effective || resAfterQuit.ThermalSuppressed {
+		t.Fatalf("after EndSession, command lease should no longer be thermally suppressed: %#v err=%v", resAfterQuit, err)
+	}
+}
+
+type selectiveFakeAdapter struct {
+	*fakeAdapter
+	powerCalls   int
+	processCalls int
+	lidCalls     int
+	batchCalls   int
+}
+
+func (s *selectiveFakeAdapter) ReadPower(ctx context.Context) (domain.PowerState, error) {
+	s.powerCalls++
+	return s.fakeAdapter.ReadPower(ctx)
+}
+
+func (s *selectiveFakeAdapter) ObserveProcesses(context.Context) ([]domain.Process, error) {
+	s.processCalls++
+	return s.fakeAdapter.observation.Processes, nil
+}
+
+func (s *selectiveFakeAdapter) ReadLidClosed(context.Context) (bool, error) {
+	s.lidCalls++
+	return s.fakeAdapter.observation.LidClosed, nil
+}
+
+func (s *selectiveFakeAdapter) ProcessesAlive(_ context.Context, ids []domain.ProcessID) map[domain.ProcessID]bool {
+	s.batchCalls++
+	out := make(map[domain.ProcessID]bool, len(ids))
+	for _, id := range ids {
+		out[id] = s.fakeAdapter.ProcessAlive(id)
+	}
+	return out
+}
+
+func TestSelectiveObserverSkipsRedundantOSCallsWhenIdleAndNativeProvided(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &selectiveFakeAdapter{fakeAdapter: newFakeAdapter(now)}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := New(stateStore, adapter, func() time.Time { return now })
+	if err := coordinator.SetAutomationOwner(context.Background(), domain.ProcessID{PID: 42, StartTime: "menu-app", BootID: "boot"}); err != nil {
+		t.Fatal(err)
+	}
+
+	power := domain.PowerState{OnAC: true, BatteryPercent: 95, BatteryKnown: true}
+	_, err = coordinator.Tick(context.Background(), domain.Observation{
+		Power:    &power,
+		LidKnown: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adapter.powerCalls != 0 || adapter.processCalls != 0 || adapter.lidCalls != 0 {
+		t.Fatalf("expected 0 power/process/lid calls when native provided and no process rules, got power=%d proc=%d lid=%d",
+			adapter.powerCalls, adapter.processCalls, adapter.lidCalls)
+	}
+	if adapter.batchCalls != 1 {
+		t.Fatalf("expected 1 batched process alive check, got %d", adapter.batchCalls)
+	}
 }

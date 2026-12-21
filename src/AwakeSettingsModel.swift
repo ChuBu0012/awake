@@ -189,9 +189,10 @@ final class AwakeSettingsModel: ObservableObject {
 
     // Add Rule Sheet State
     @Published var showingAddRuleSheet: Bool = false
-    @Published var addRuleType: Int = 0
-    @Published var newProcessName: String = ""
-    @Published var newProcessDisplayName: String = ""
+    @Published var addRuleTab: Int = 0
+    @Published var newRuleSmartActive: Bool = true
+    @Published var customProcessName: String = ""
+    @Published var customProcessDisplayName: String = ""
 
     // Installed Applications Scanner for Add Rule
     struct InstalledAppItem: Identifiable, Hashable {
@@ -238,200 +239,6 @@ final class AwakeSettingsModel: ObservableObject {
         }
     }
 
-    // Process Presets & Live Scanner
-    struct ProcessPreset: Identifiable {
-        let id: String
-        let name: String
-        let processName: String
-        let icon: String
-        let description: String
-        let bundleIDs: [String]
-        let cliBinaries: [String]
-    }
-
-    let processPresets: [ProcessPreset] = [
-        ProcessPreset(
-            id: "vscode",
-            name: "VS Code Agent / Task",
-            processName: "Code Helper",
-            icon: "chevron.left.forwardslash.chevron.right",
-            description: "Background tasks, builds, agent terminals",
-            bundleIDs: ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"],
-            cliBinaries: ["code"]
-        ),
-        ProcessPreset(
-            id: "docker",
-            name: "Docker & OrbStack",
-            processName: "docker",
-            icon: "shippingbox",
-            description: "Containers, local dev environments",
-            bundleIDs: ["com.docker.docker", "dev.kdrag0n.MacVirt"],
-            cliBinaries: ["docker", "orbctl"]
-        ),
-        ProcessPreset(
-            id: "node",
-            name: "Node.js Server",
-            processName: "node",
-            icon: "network",
-            description: "Vite, Next.js, Express servers",
-            bundleIDs: [],
-            cliBinaries: ["node", "npm", "pnpm", "yarn", "bun"]
-        ),
-        ProcessPreset(
-            id: "python",
-            name: "Python / Data Science",
-            processName: "python3",
-            icon: "terminal",
-            description: "Scripts, ML models, servers",
-            bundleIDs: ["org.python.python"],
-            cliBinaries: ["python3", "python"]
-        ),
-        ProcessPreset(
-            id: "xcode",
-            name: "Xcode / Swift Compiler",
-            processName: "swift-frontend",
-            icon: "hammer",
-            description: "Swift builds, compilation",
-            bundleIDs: ["com.apple.dt.Xcode"],
-            cliBinaries: ["swift", "xcodebuild"]
-        ),
-        ProcessPreset(
-            id: "cursor",
-            name: "Cursor Agent",
-            processName: "Cursor Helper",
-            icon: "cpu",
-            description: "Cursor background tasks",
-            bundleIDs: ["com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"],
-            cliBinaries: ["cursor"]
-        ),
-        ProcessPreset(
-            id: "claude",
-            name: "Claude Desktop",
-            processName: "Claude Helper",
-            icon: "bubble.left.and.bubble.right",
-            description: "Claude background tasks",
-            bundleIDs: ["com.anthropic.claude-desktop"],
-            cliBinaries: []
-        ),
-        ProcessPreset(
-            id: "blender",
-            name: "Blender 3D Render",
-            processName: "blender",
-            icon: "cube",
-            description: "Rendering, simulation",
-            bundleIDs: ["org.blenderfoundation.blender"],
-            cliBinaries: ["blender"]
-        ),
-        ProcessPreset(
-            id: "terminal",
-            name: "Terminal / Shell",
-            processName: "Terminal",
-            icon: "terminal.fill",
-            description: "Active Terminal sessions",
-            bundleIDs: ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"],
-            cliBinaries: []
-        )
-    ]
-
-    static func isBinaryInstalled(_ binary: String) -> Bool {
-        let fm = FileManager.default
-        var searchPaths = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin"
-        ]
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        searchPaths.append("\(home)/.cargo/bin")
-        searchPaths.append("\(home)/.orbstack/bin")
-        searchPaths.append("\(home)/.local/bin")
-        searchPaths.append("\(home)/.bun/bin")
-
-        let nvmBase = "\(home)/.nvm/versions/node"
-        if let subdirs = try? fm.contentsOfDirectory(atPath: nvmBase) {
-            for sub in subdirs {
-                searchPaths.append("\(nvmBase)/\(sub)/bin")
-            }
-        }
-        let pyBase = "/Library/Frameworks/Python.framework/Versions"
-        if let subdirs = try? fm.contentsOfDirectory(atPath: pyBase) {
-            for sub in subdirs {
-                searchPaths.append("\(pyBase)/\(sub)/bin")
-            }
-        }
-
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            searchPaths.append(contentsOf: pathEnv.components(separatedBy: ":"))
-        }
-
-        for dir in searchPaths {
-            let fullPath = "\(dir)/\(binary)"
-            if fm.isExecutableFile(atPath: fullPath) {
-                return true
-            }
-        }
-        return false
-    }
-
-    static func isPresetInstalled(_ preset: ProcessPreset) -> Bool {
-        for bid in preset.bundleIDs {
-            if NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) != nil {
-                return true
-            }
-        }
-        for bin in preset.cliBinaries {
-            if isBinaryInstalled(bin) {
-                return true
-            }
-        }
-        return false
-    }
-
-    var availablePresets: [ProcessPreset] {
-        processPresets.filter { Self.isPresetInstalled($0) }
-    }
-
-    @Published var runningProcesses: [String] = []
-    @Published var processSearchText: String = ""
-
-    var filteredRunningProcesses: [String] {
-        let query = processSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if query.isEmpty {
-            return runningProcesses
-        }
-        return runningProcesses.filter { $0.lowercased().contains(query) }
-    }
-
-    func scanRunningProcesses() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let process = Process()
-            let pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/bin/ps")
-            process.arguments = ["-u", NSUserName(), "-o", "comm="]
-            process.standardOutput = pipe
-            try? process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-
-            let output = String(data: data, encoding: .utf8) ?? ""
-            let rawNames = output.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .compactMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).lastPathComponent }
-                .filter { name in
-                    !name.isEmpty &&
-                    !name.starts(with: "com.apple.") &&
-                    !["ps", "login", "zsh", "bash", "sh", "launchd", "which"].contains(name)
-                }
-
-            let unique = Array(Set(rawNames)).sorted()
-            DispatchQueue.main.async {
-                self?.runningProcesses = unique
-            }
-        }
-    }
-
     init() {
         let isConfigured = LoginItemManager.isEnabled
         self.startAtLogin = isConfigured || (UserDefaults.standard.object(forKey: "startAtLogin") as? Bool ?? false)
@@ -442,33 +249,7 @@ final class AwakeSettingsModel: ObservableObject {
         isCheckingSudoers = true
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let readProc = Process()
-            let pipe = Pipe()
-            readProc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            readProc.arguments = ["-g"]
-            readProc.standardOutput = pipe
-            readProc.standardError = pipe
-            try? readProc.run()
-            let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
-            readProc.waitUntilExit()
-
-            let output = String(data: outputData, encoding: .utf8) ?? ""
-            var baseline = "0"
-            for line in output.components(separatedBy: .newlines) {
-                let parts = line.split(whereSeparator: \.isWhitespace)
-                if parts.count >= 2 && parts[0] == "SleepDisabled" {
-                    baseline = String(parts[1])
-                    break
-                }
-            }
-
-            let sudoProc = Process()
-            sudoProc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            sudoProc.arguments = ["-n", "/usr/bin/pmset", "-a", "disablesleep", baseline]
-            try? sudoProc.run()
-            sudoProc.waitUntilExit()
-            let configured = (sudoProc.terminationStatus == 0)
-
+            let configured = SystemMonitor.checkSudoersConfigured()
             DispatchQueue.main.async {
                 self?.isCheckingSudoers = false
                 self?.sudoersConfigured = configured

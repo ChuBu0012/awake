@@ -17,6 +17,9 @@ extension AwakeSettingsView {
 
                 Button {
                     settingsState.appSearchText = ""
+                    settingsState.addRuleTab = 0
+                    settingsState.customProcessName = ""
+                    settingsState.customProcessDisplayName = ""
                     settingsState.scanInstalledApps()
                     settingsState.showingAddRuleSheet = true
                 } label: {
@@ -31,9 +34,11 @@ extension AwakeSettingsView {
                         let isAct = rule.active == true || model.status?.requests.contains(where: { $0.id == "rule:\(rule.id)" }) == true
                         let appOpen = rule.appOpen == true || isSettingsAppOpen(for: rule)
                         let statusCol = settingsRuleStatusColor(rule, isActive: isAct, isAppOpen: appOpen)
+                        let resolvedAppPath = resolveAppPath(for: rule)
+                        let canSwitchMode = (rule.bundleID?.isEmpty == false) && (resolvedAppPath != nil || rule.processNames?.isEmpty == false)
 
                         HStack(spacing: 12) {
-                            Image(systemName: rule.kind == "app_open" ? "app.badge.checkmark" : "terminal")
+                            Image(systemName: rule.kind == "app_open" ? "app.badge.checkmark" : "cpu")
                                 .font(.title3)
                                 .foregroundColor(isAct ? Color(red: 0.2, green: 0.78, blue: 0.35) : (rule.enabled ? .accentColor : .secondary))
                                 .frame(width: 24)
@@ -42,7 +47,7 @@ extension AwakeSettingsView {
                                 Text(rule.name)
                                     .font(.body.weight(.medium))
                                 HStack(spacing: 6) {
-                                    Text(rule.kind == "app_open" ? "App is open" : "Work process")
+                                    Text(settingsRuleSubtitle(rule))
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                     Circle()
@@ -53,11 +58,30 @@ extension AwakeSettingsView {
                             }
                             Spacer()
 
+                            if canSwitchMode {
+                                Picker("", selection: Binding(
+                                    get: { rule.kind == "work_process" ? "work_process" : "app_open" },
+                                    set: { newKind in
+                                        if newKind != rule.kind {
+                                            model.setRuleMode(ruleID: rule.id, kind: newKind, appPath: resolvedAppPath)
+                                        }
+                                    }
+                                )) {
+                                    Text("Working >5%").tag("work_process")
+                                    Text("App is open").tag("app_open")
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(width: 112)
+                                .disabled(model.isBusy)
+                            }
+
                             Button(rule.enabled ? "Pause" : "Resume") {
                                 model.performRuleAction(rule.enabled ? "disable" : "enable", ruleID: rule.id)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(model.isBusy)
 
                             Button(role: .destructive) {
                                 model.performRuleAction("remove", ruleID: rule.id)
@@ -67,6 +91,7 @@ extension AwakeSettingsView {
                             }
                             .buttonStyle(.plain)
                             .padding(.leading, 4)
+                            .disabled(model.isBusy)
                         }
                         .padding(10)
                         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
@@ -95,9 +120,9 @@ extension AwakeSettingsView {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Add Application Rule")
+                    Text("Add Automation Rule")
                         .font(.headline)
-                    Text("Awake keeps your Mac awake whenever this application is running.")
+                    Text("Keep your Mac awake automatically for apps or CLI processes.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -111,6 +136,64 @@ extension AwakeSettingsView {
                 }
                 .buttonStyle(.plain)
             }
+
+            Picker("", selection: $settingsState.addRuleTab) {
+                Text("Installed Apps").tag(0)
+                Text("Custom Process").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if settingsState.addRuleTab == 0 {
+                installedAppsPickerContent
+            } else {
+                customProcessFormContent
+            }
+
+            Divider()
+
+            HStack {
+                if settingsState.addRuleTab == 0 {
+                    Button("Choose from Finder…") {
+                        settingsState.showingAddRuleSheet = false
+                        onAddApp()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+
+                Spacer()
+
+                Button("Cancel") {
+                    settingsState.showingAddRuleSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 490, height: 470)
+    }
+
+    private var installedAppsPickerContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Only when working (CPU > 5%)")
+                        .font(.system(size: 12, weight: .medium))
+                    Text(settingsState.newRuleSmartActive
+                         ? "Tracks the app and all its helper processes; sleeps after 60s idle"
+                         : "Keeps your Mac awake whenever this application is open")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: $settingsState.newRuleSmartActive)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.small)
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
 
             // Search bar
             HStack {
@@ -149,7 +232,7 @@ extension AwakeSettingsView {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 250)
+                .frame(height: 215)
             } else if settingsState.filteredInstalledApps.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -162,13 +245,18 @@ extension AwakeSettingsView {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 250)
+                .frame(height: 215)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(settingsState.filteredInstalledApps) { app in
                             Button {
-                                model.addAppRule(name: app.name, bundleID: app.bundleID)
+                                model.addAppRule(
+                                    name: app.name,
+                                    bundleID: app.bundleID,
+                                    appPath: app.path,
+                                    smartActive: settingsState.newRuleSmartActive
+                                )
                                 settingsState.showingAddRuleSheet = false
                             } label: {
                                 HStack(spacing: 12) {
@@ -199,57 +287,96 @@ extension AwakeSettingsView {
                     }
                     .padding(.vertical, 4)
                 }
-                .frame(height: 250)
-            }
-
-            Divider()
-
-            HStack {
-                Button("Choose from Finder…") {
-                    settingsState.showingAddRuleSheet = false
-                    onAddApp()
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-
-                Spacer()
-
-                Button("Cancel") {
-                    settingsState.showingAddRuleSheet = false
-                }
-                .keyboardShortcut(.cancelAction)
+                .frame(height: 215)
             }
         }
-        .padding(20)
-        .frame(width: 480, height: 420)
+    }
+
+    private var customProcessFormContent: some View {
+        let quickProcesses = ["node", "python3", "docker", "swift-frontend", "cargo", "go"]
+        let trimmedProcess = settingsState.customProcessName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Watch an exact CLI or background process name with Smart Activity (CPU > 5%, 60s idle debounce).")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Process Name")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                TextField("e.g. node, python3, docker", text: $settingsState.customProcessName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Quick fill")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    ForEach(quickProcesses, id: \.self) { proc in
+                        Button(proc) {
+                            settingsState.customProcessName = proc
+                            if settingsState.customProcessDisplayName.isEmpty {
+                                settingsState.customProcessDisplayName = proc
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Display Name (optional)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                TextField("e.g. Local Dev Server", text: $settingsState.customProcessDisplayName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack {
+                Spacer()
+                Button("Add Process Rule") {
+                    let displayName = settingsState.customProcessDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    model.addProcessRule(
+                        name: displayName.isEmpty ? trimmedProcess : displayName,
+                        processName: trimmedProcess
+                    )
+                    settingsState.showingAddRuleSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(trimmedProcess.isEmpty || model.isBusy)
+            }
+            .padding(.top, 4)
+
+            Spacer()
+        }
+        .frame(height: 310, alignment: .top)
+    }
+
+    func resolveAppPath(for rule: AwakeStatus.Rule) -> String? {
+        if let path = rule.appPath, !path.isEmpty {
+            return path
+        }
+        if let bundleID = rule.bundleID, !bundleID.isEmpty {
+            return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path
+        }
+        return nil
+    }
+
+    func settingsRuleSubtitle(_ rule: AwakeStatus.Rule) -> String {
+        if rule.kind == "app_open" {
+            return "App is open"
+        }
+        if let procs = rule.processNames, !procs.isEmpty {
+            return "Working >5% • \(procs.joined(separator: ", "))"
+        }
+        return "Working >5% (Smart Activity)"
     }
 
     func isSettingsAppOpen(for rule: AwakeStatus.Rule) -> Bool {
-        if rule.appOpen == true { return true }
-        let running = NSWorkspace.shared.runningApplications
-        if let bID = rule.bundleID, running.contains(where: { $0.bundleIdentifier == bID }) {
-            return true
-        }
-        let lower = rule.name.lowercased()
-        if lower.contains("visual studio code") || lower.contains("code") {
-            return running.contains(where: { $0.bundleIdentifier == "com.microsoft.VSCode" || $0.bundleIdentifier == "com.microsoft.VSCodeInsiders" })
-        }
-        if lower.contains("cursor") {
-            return running.contains(where: { $0.bundleIdentifier == "com.todesktop.230313mzl4w4u92" })
-        }
-        if lower.contains("claude") {
-            return running.contains(where: { $0.bundleIdentifier == "com.anthropic.claude-desktop" })
-        }
-        if lower.contains("chatgpt") {
-            return running.contains(where: { $0.bundleIdentifier == "com.openai.chat" })
-        }
-        if lower.contains("antigravity") {
-            return running.contains(where: { $0.bundleIdentifier == "com.google.antigravity" })
-        }
-        if lower.contains("xcode") {
-            return running.contains(where: { $0.bundleIdentifier == "com.apple.dt.Xcode" })
-        }
-        return false
+        SystemMonitor.isAppOpen(for: rule)
     }
 
     func settingsRuleStatusColor(_ rule: AwakeStatus.Rule, isActive: Bool, isAppOpen: Bool) -> Color {

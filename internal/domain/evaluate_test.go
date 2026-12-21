@@ -236,3 +236,159 @@ func TestSmartActivityReleasesIdleProcessReportedAtZeroCPU(t *testing.T) {
 		t.Fatalf("idle process at 0%% CPU must release after the 60s debounce, got %#v", res)
 	}
 }
+
+func TestSmartActivityAggregatesCPUAcrossMultipleProcessesWithSameName(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	rule := Rule{
+		ID:           "vscode-helper",
+		Kind:         RuleWorkProcess,
+		Enabled:      true,
+		ProcessNames: []string{"Code Helper"},
+		SmartActive:  true,
+	}
+	state := State{Rules: []Rule{rule}}
+	input := EvaluationInput{
+		Now:   now,
+		Power: PowerState{OnAC: true, BatteryPercent: 100, BatteryKnown: true},
+		// First matching helper is idle (0.1%), but sibling helpers total 5.6% >= 5.0%.
+		Processes: []Process{
+			{Name: "Code Helper", CPUPercent: 0.1},
+			{Name: "Code Helper", CPUPercent: 3.0},
+			{Name: "Code Helper", CPUPercent: 2.5},
+		},
+	}
+
+	RecordActivityMatches(&state, input)
+	if _, ok := state.ActivityLastSeen[rule.ID]; !ok {
+		t.Fatal("expected RecordActivityMatches to record timestamp when aggregate CPU >= 5%")
+	}
+	res := Evaluate(state, input)
+	if !res.Effective || len(res.Requests) != 1 {
+		t.Fatalf("aggregate CPU across sibling processes should keep Awake active, got %#v", res)
+	}
+}
+
+func TestThermalGuardSuppressesAllSourcesWithoutDiscardingRequests(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	state := State{
+		Leases: []Lease{
+			{ID: "manual", Source: SourceManual},
+			{ID: "run-1", Source: SourceCommand},
+		},
+		Rules: []Rule{
+			{ID: "editor", Kind: RuleAppOpen, Enabled: true, BundleID: "com.example.editor"},
+		},
+	}
+	hotInput := EvaluationInput{
+		Now:              now,
+		Power:            PowerState{OnAC: true, BatteryPercent: 100, BatteryKnown: true},
+		ThermalThrottled: true,
+		OpenBundleIDs:    []string{"com.example.editor"},
+	}
+
+	hot := Evaluate(state, hotInput)
+	if hot.Effective || !hot.ThermalSuppressed {
+		t.Fatalf("thermal guard should suppress sleep prevention, got %#v", hot)
+	}
+	if len(hot.Requests) != 3 {
+		t.Fatalf("thermal guard must preserve all 3 requests for resumption, got %#v", hot.Requests)
+	}
+
+	coolInput := hotInput
+	coolInput.ThermalThrottled = false
+	cool := Evaluate(state, coolInput)
+	if !cool.Effective || cool.ThermalSuppressed || len(cool.Requests) != 3 {
+		t.Fatalf("cooling down should resume all requests, got %#v", cool)
+	}
+}
+
+func TestConfigurableBatteryGuardThreshold(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	state := State{
+		BatteryGuardEnabled:   true,
+		BatteryGuardThreshold: 35,
+		Leases:                []Lease{{ID: "manual", Source: SourceManual}},
+	}
+
+	atThreshold := Evaluate(state, EvaluationInput{Now: now, Power: PowerState{OnAC: false, BatteryPercent: 35, BatteryKnown: true}})
+	if atThreshold.Effective || !atThreshold.BatterySuppressed {
+		t.Fatalf("at custom 35%% threshold should suppress, got %#v", atThreshold)
+	}
+
+	aboveThreshold := Evaluate(state, EvaluationInput{Now: now, Power: PowerState{OnAC: false, BatteryPercent: 36, BatteryKnown: true}})
+	if !aboveThreshold.Effective || aboveThreshold.BatterySuppressed {
+		t.Fatalf("above custom 35%% threshold should remain effective, got %#v", aboveThreshold)
+	}
+}
+
+func TestConfigurableClamshellTimeoutAndUnlimited(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	input := EvaluationInput{
+		Now:       now,
+		Power:     PowerState{OnAC: false, BatteryPercent: 80, BatteryKnown: true},
+		LidClosed: true,
+	}
+
+	oneHour := 60
+	stateCustom := State{
+		Leases:                      []Lease{{ID: "manual", Source: SourceManual}},
+		ClamshellTimeoutMinutes:     &oneHour,
+		ClamshellBatteryActiveSince: now.Add(-61 * time.Minute),
+	}
+	resCustom := Evaluate(stateCustom, input)
+	if resCustom.Effective || !resCustom.ClamshellTimedOut {
+		t.Fatalf("custom 60m clamshell timeout should trigger at 61m, got %#v", resCustom)
+	}
+
+	unlimited := 0
+	stateUnlimited := State{
+		Leases:                      []Lease{{ID: "manual", Source: SourceManual}},
+		ClamshellTimeoutMinutes:     &unlimited,
+		ClamshellBatteryActiveSince: now.Add(-10 * time.Hour),
+	}
+	resUnlimited := Evaluate(stateUnlimited, input)
+	if !resUnlimited.Effective || resUnlimited.ClamshellTimedOut {
+		t.Fatalf("unlimited clamshell timeout (0) should never time out, got %#v", resUnlimited)
+	}
+}
+
+func TestSmartActivityMatchesAppBundlePathPrefixAcrossHelpers(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	rule := Rule{
+		ID:          "vscode-smart",
+		Kind:        RuleWorkProcess,
+		Enabled:     true,
+		BundleID:    "com.microsoft.VSCode",
+		AppPath:     "/Applications/Visual Studio Code.app",
+		SmartActive: true,
+	}
+	state := State{Rules: []Rule{rule}}
+	input := EvaluationInput{
+		Now:   now,
+		Power: PowerState{OnAC: true, BatteryPercent: 100, BatteryKnown: true},
+		Processes: []Process{
+			{Name: "Electron", Path: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron", CPUPercent: 1.5},
+			{Name: "Code Helper (Plugin)", Path: "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)", CPUPercent: 4.0},
+			{Name: "Other", Path: "/Applications/Visual Studio Code.app2/Contents/MacOS/Other", CPUPercent: 99.0},
+		},
+	}
+
+	RecordActivityMatches(&state, input)
+	res := Evaluate(state, input)
+	if !res.Effective || len(res.Requests) != 1 {
+		t.Fatalf("expected bundle path prefix sum (5.5%%) to activate smart rule, got %#v", res)
+	}
+
+	// Only the similarly-named app2 running -> must NOT match!
+	inputOnlyOther := EvaluationInput{
+		Now:   now.Add(2 * time.Minute),
+		Power: PowerState{OnAC: true, BatteryPercent: 100, BatteryKnown: true},
+		Processes: []Process{
+			{Name: "Other", Path: "/Applications/Visual Studio Code.app2/Contents/MacOS/Other", CPUPercent: 99.0},
+		},
+	}
+	resOther := Evaluate(state, inputOnlyOther)
+	if resOther.Effective || len(resOther.Requests) != 0 {
+		t.Fatalf("bundle path prefix must not match sibling directory name, got %#v", resOther)
+	}
+}

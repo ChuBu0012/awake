@@ -98,6 +98,11 @@ final class AwakePopoverModel: ObservableObject {
     private var refreshInFlight = false
     private var needsRefreshAgain = false
     private var countdownTimer: Timer?
+    private var lastSelfCLICompletionTime: TimeInterval = 0
+
+    var isRecentSelfCLIActivity: Bool {
+        refreshInFlight || isBusy || (ProcessInfo.processInfo.systemUptime - lastSelfCLICompletionTime) < 0.6
+    }
 
     init(bundleURL: URL = Bundle.main.bundleURL) {
         self.cliPath = Self.resolveCLIPath(bundleURL: bundleURL)
@@ -108,7 +113,7 @@ final class AwakePopoverModel: ObservableObject {
             name: ProcessInfo.thermalStateDidChangeNotification,
             object: nil
         )
-        evaluateThermalState()
+        evaluateThermalState(triggerRefresh: false)
     }
 
     deinit {
@@ -118,20 +123,18 @@ final class AwakePopoverModel: ObservableObject {
 
     @objc private func handleThermalNotification() {
         DispatchQueue.main.async { [weak self] in
-            self?.evaluateThermalState()
+            self?.evaluateThermalState(triggerRefresh: true)
         }
     }
 
-    private func evaluateThermalState() {
+    private func evaluateThermalState(triggerRefresh: Bool) {
         let state = ProcessInfo.processInfo.thermalState
         let throttled = (state == .serious || state == .critical)
-        let wasThrottled = self.isThermalThrottled
+        let changed = (throttled != self.isThermalThrottled)
         self.isThermalThrottled = throttled
 
-        if throttled && !wasThrottled {
-            if status?.active == true {
-                performAction(["off"])
-            }
+        if triggerRefresh && changed {
+            refresh()
         }
     }
 
@@ -153,16 +156,36 @@ final class AwakePopoverModel: ObservableObject {
 
     private func executeRefresh() {
         let bundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier).filter { !$0.isEmpty })
-        var tickArguments = ["tick", "--automation-owner-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
-        for bundleID in bundleIDs { tickArguments += ["--bundle-id", bundleID] }
+        let thermalThrottled = self.isThermalThrottled
+        let ownerPID = ProcessInfo.processInfo.processIdentifier
 
         workQueue.async { [weak self] in
             guard let self else { return }
-            _ = self.runCLI(tickArguments)
-            let result = self.runCLI(["status", "--json"])
-            let decoded = result.succeeded ? Self.decodeStatus(result.output) : nil
+            var tickArguments = [
+                "tick",
+                "--automation-owner-pid", "\(ownerPID)",
+                "--thermal-throttled", thermalThrottled ? "true" : "false",
+                "--json"
+            ]
+            if let snapshot = SystemMonitor.readPowerAndLid() {
+                tickArguments += ["--on-ac", snapshot.onAC ? "true" : "false"]
+                if let batteryPercent = snapshot.batteryPercent {
+                    tickArguments += ["--battery-percent", "\(batteryPercent)"]
+                }
+                if let lidClosed = snapshot.lidClosed {
+                    tickArguments += ["--lid-closed", lidClosed ? "true" : "false"]
+                }
+            }
+            for bundleID in bundleIDs {
+                tickArguments += ["--bundle-id", bundleID]
+            }
+
+            let result = self.runCLI(tickArguments)
+            let decoded = result.succeeded ? Self.decodeStatus(result.stdout) : nil
+            let completedAt = ProcessInfo.processInfo.systemUptime
 
             DispatchQueue.main.async {
+                self.lastSelfCLICompletionTime = completedAt
                 self.refreshInFlight = false
                 let shouldRerun = self.needsRefreshAgain
                 self.needsRefreshAgain = false
@@ -276,6 +299,17 @@ final class AwakePopoverModel: ObservableObject {
         performAction(["set", "battery-guard", enabled ? "on" : "off"])
     }
 
+    func setBatteryGuardThreshold(_ percent: Int) {
+        guard !isBusy else { return }
+        performAction(["set", "battery-threshold", "\(percent)"])
+    }
+
+    func setClamshellTimeoutMinutes(_ minutes: Int) {
+        guard !isBusy else { return }
+        let value = minutes <= 0 ? "off" : "\(minutes)m"
+        performAction(["set", "clamshell-timeout", value])
+    }
+
     func toggleLidSupport() {
         let currentlyOn = (status?.lidSupportEnabled == true || status?.isLidSessionActive == true)
         setLidSupport(!currentlyOn)
@@ -288,16 +322,16 @@ final class AwakePopoverModel: ObservableObject {
 
     func checkSudoersStatus() {
         workQueue.async { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            process.arguments = ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"]
-            try? process.run()
-            process.waitUntilExit()
-            let configured = (process.terminationStatus == 0)
+            let configured = SystemMonitor.checkSudoersConfigured()
             DispatchQueue.main.async {
                 self?.sudoersConfigured = configured
             }
         }
+    }
+
+    func recover() {
+        guard !isBusy else { return }
+        performAction(["recover"])
     }
 
     func requestSudoersPermission(completion: ((Bool) -> Void)? = nil) {
@@ -318,10 +352,26 @@ final class AwakePopoverModel: ObservableObject {
         }
     }
 
-    func addAppRule(name: String, bundleID: String) {
+    func addAppRule(name: String, bundleID: String, appPath: String? = nil, smartActive: Bool = false) {
         guard !isBusy else { return }
         let ruleID = "app-\(UUID().uuidString.lowercased())"
-        performAction(["rule", "app", ruleID, name, bundleID])
+        var args = ["rule", "app", ruleID, name, bundleID]
+        if let appPath, !appPath.isEmpty {
+            args.append(appPath)
+            if smartActive {
+                args.append("--smart")
+            }
+        }
+        performAction(args)
+    }
+
+    func setRuleMode(ruleID: String, kind: String, appPath: String? = nil) {
+        guard !isBusy else { return }
+        var args = ["rule", "mode", ruleID, kind]
+        if let appPath, !appPath.isEmpty {
+            args += ["--app-path", appPath]
+        }
+        performAction(args)
     }
 
     func addProcessRule(name: String, processName: String? = nil, bundleID: String? = nil) {
@@ -354,15 +404,29 @@ final class AwakePopoverModel: ObservableObject {
     func performAction(_ arguments: [String], completion: (() -> Void)? = nil) {
         isBusy = true
         errorMessage = nil
+        var actionArgs = arguments
+        if !actionArgs.contains("--json"), let cmd = actionArgs.first,
+           ["on", "start", "off", "stop", "set", "rule", "recover", "tick", "status"].contains(cmd) {
+            actionArgs.append("--json")
+        }
+
         workQueue.async { [weak self] in
             guard let self else { return }
-            let result = self.runCLI(arguments)
-            let detail = Self.stripANSI(result.output).trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = self.runCLI(actionArgs)
+            let rawError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? result.stdout : result.stderr
+            let detail = Self.stripANSI(rawError).trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let statusResult = self.runCLI(["status", "--json"])
-            let decoded = statusResult.succeeded ? Self.decodeStatus(statusResult.output) : nil
+            var decoded = result.succeeded ? Self.decodeStatus(result.stdout) : nil
+            if decoded == nil {
+                let statusResult = self.runCLI(["status", "--json"])
+                if statusResult.succeeded {
+                    decoded = Self.decodeStatus(statusResult.stdout)
+                }
+            }
+            let completedAt = ProcessInfo.processInfo.systemUptime
 
             DispatchQueue.main.async {
+                self.lastSelfCLICompletionTime = completedAt
                 self.isBusy = false
                 if !result.succeeded {
                     self.errorMessage = detail.isEmpty ? "Action could not be completed. Check CLI and system permissions." : detail
@@ -382,63 +446,81 @@ final class AwakePopoverModel: ObservableObject {
 
     private func executeCLI(_ arguments: [String], timeoutSeconds: Double = 6.0) -> CLIResult {
         guard FileManager.default.isExecutableFile(atPath: cliPath) else {
-            return CLIResult(output: "Awake CLI executable not found at: \(cliPath)", succeeded: false)
+            return CLIResult(stdout: "", stderr: "Awake CLI executable not found at: \(cliPath)", succeeded: false)
         }
 
         let process = Process()
-        let pipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
 
-        let readHandle = pipe.fileHandleForReading
-        var collectedData = Data()
+        let stdoutHandle = stdoutPipe.fileHandleForReading
+        let stderrHandle = stderrPipe.fileHandleForReading
+        var stdoutData = Data()
+        var stderrData = Data()
         let dataLock = NSLock()
+        let semaphore = DispatchSemaphore(value: 0)
 
-        readHandle.readabilityHandler = { handle in
+        stdoutHandle.readabilityHandler = { handle in
             let chunk = handle.availableData
             if !chunk.isEmpty {
                 dataLock.lock()
-                collectedData.append(chunk)
+                stdoutData.append(chunk)
                 dataLock.unlock()
             }
+        }
+        stderrHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty {
+                dataLock.lock()
+                stderrData.append(chunk)
+                dataLock.unlock()
+            }
+        }
+        process.terminationHandler = { _ in
+            semaphore.signal()
         }
 
         do {
             try process.run()
         } catch {
-            readHandle.readabilityHandler = nil
-            return CLIResult(output: error.localizedDescription, succeeded: false)
+            stdoutHandle.readabilityHandler = nil
+            stderrHandle.readabilityHandler = nil
+            try? stdoutHandle.close()
+            try? stderrHandle.close()
+            return CLIResult(stdout: "", stderr: error.localizedDescription, succeeded: false)
         }
 
-        let startTime = Date()
-        while process.isRunning && Date().timeIntervalSince(startTime) < timeoutSeconds {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-
-        if process.isRunning {
+        let waitResult = semaphore.wait(timeout: .now() + timeoutSeconds)
+        if waitResult == .timedOut {
             process.terminate()
-            let killStart = Date()
-            while process.isRunning && Date().timeIntervalSince(killStart) < 0.5 {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            if process.isRunning {
+            if semaphore.wait(timeout: .now() + 0.5) == .timedOut {
                 kill(process.processIdentifier, SIGKILL)
+                _ = semaphore.wait(timeout: .now() + 0.5)
             }
         }
 
-        readHandle.readabilityHandler = nil
-        let remaining = readHandle.readDataToEndOfFile()
+        stdoutHandle.readabilityHandler = nil
+        stderrHandle.readabilityHandler = nil
+        let remainingStdout = stdoutHandle.readDataToEndOfFile()
+        let remainingStderr = stderrHandle.readDataToEndOfFile()
+        try? stdoutHandle.close()
+        try? stderrHandle.close()
+
         dataLock.lock()
-        collectedData.append(remaining)
-        let finalData = collectedData
+        stdoutData.append(remainingStdout)
+        stderrData.append(remainingStderr)
+        let finalStdout = stdoutData
+        let finalStderr = stderrData
         dataLock.unlock()
 
-        try? readHandle.close()
-
-        let text = String(data: finalData, encoding: .utf8) ?? ""
-        return CLIResult(output: text, succeeded: process.terminationStatus == 0)
+        let outText = String(data: finalStdout, encoding: .utf8) ?? ""
+        let errText = String(data: finalStderr, encoding: .utf8) ?? ""
+        let succeeded = (waitResult != .timedOut && process.terminationStatus == 0)
+        return CLIResult(stdout: outText, stderr: errText, succeeded: succeeded)
     }
 
     private func updateRemainingDuration(from status: AwakeStatus) {
@@ -541,6 +623,7 @@ final class AwakePopoverModel: ObservableObject {
 }
 
 private struct CLIResult {
-    let output: String
+    let stdout: String
+    let stderr: String
     let succeeded: Bool
 }

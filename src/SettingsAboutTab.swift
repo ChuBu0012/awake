@@ -12,9 +12,10 @@ extension AwakeSettingsView {
                 .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
 
             VStack(spacing: 3) {
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
                 Text("Awake")
                     .font(.title3.weight(.bold))
-                Text("Version 1.0.0 • Native macOS 12+")
+                Text("Version \(version) • Native macOS 12+")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

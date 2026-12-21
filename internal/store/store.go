@@ -277,6 +277,15 @@ func validate(state domain.State) error {
 	if state.SchemaVersion != domain.CurrentSchemaVersion {
 		return fmt.Errorf("unsupported schema version %d", state.SchemaVersion)
 	}
+	if state.BatteryGuardThreshold != 0 && (state.BatteryGuardThreshold < domain.MinBatteryGuardThreshold || state.BatteryGuardThreshold > domain.MaxBatteryGuardThreshold) {
+		return fmt.Errorf("battery guard threshold must be between %d and %d", domain.MinBatteryGuardThreshold, domain.MaxBatteryGuardThreshold)
+	}
+	if state.ClamshellTimeoutMinutes != nil {
+		m := *state.ClamshellTimeoutMinutes
+		if m != 0 && (m < domain.MinClamshellTimeoutMinutes || m > domain.MaxClamshellTimeoutMinutes) {
+			return fmt.Errorf("clamshell timeout must be 0 (unlimited) or between %d and %d minutes", domain.MinClamshellTimeoutMinutes, domain.MaxClamshellTimeoutMinutes)
+		}
+	}
 	seen := make(map[string]struct{}, len(state.Leases)+len(state.Rules))
 	for _, lease := range state.Leases {
 		if strings.TrimSpace(lease.ID) == "" || !validSource(lease.Source) {
@@ -313,7 +322,7 @@ func validRule(rule domain.Rule) bool {
 	case domain.RuleAppOpen:
 		return rule.BundleID != ""
 	case domain.RuleWorkProcess:
-		return len(rule.ProcessNames) > 0
+		return len(rule.ProcessNames) > 0 || strings.TrimSpace(rule.AppPath) != ""
 	case domain.RuleSchedule:
 		if rule.StartMinute < 0 || rule.StartMinute >= 24*60 || rule.EndMinute < 0 || rule.EndMinute >= 24*60 || rule.StartMinute == rule.EndMinute || len(rule.Weekdays) == 0 {
 			return false
