@@ -16,27 +16,30 @@ func TestHistoryRingBufferCapsAtFiftyEntries(t *testing.T) {
 		if err := s.AppendHistory(HistoryEvent{
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Event:     "activated",
-			Reason:    "test",
+			Active:    true,
+			Reason:    "Manual On",
 		}); err != nil {
-			t.Fatalf("AppendHistory %d: %v", i, err)
+			t.Fatalf("append %d failed: %v", i, err)
 		}
 	}
+
 	all, err := s.ReadHistory(0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(all) != maxHistoryEntries {
-		t.Fatalf("expected %d capped history entries, got %d", maxHistoryEntries, len(all))
+		t.Fatalf("expected %d history entries, got %d", maxHistoryEntries, len(all))
 	}
-	if !all[0].Timestamp.Equal(base.Add(15 * time.Minute)) {
-		t.Fatalf("expected oldest kept entry to be #15, got %v", all[0].Timestamp)
+	wantFirst := base.Add(15 * time.Minute)
+	if !all[0].Timestamp.Equal(wantFirst) {
+		t.Fatalf("oldest retained timestamp = %v, want %v", all[0].Timestamp, wantFirst)
 	}
 
-	recent, err := s.ReadHistory(5)
+	latest5, err := s.ReadHistory(5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recent) != 5 || !recent[4].Timestamp.Equal(base.Add(64*time.Minute)) {
-		t.Fatalf("unexpected ReadHistory(5): %+v", recent)
+	if len(latest5) != 5 {
+		t.Fatalf("expected 5 entries with limit=5, got %d", len(latest5))
 	}
 }

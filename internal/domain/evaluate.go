@@ -82,6 +82,7 @@ type State struct {
 	SleepDisabledApplied        *bool                `json:"sleep_disabled_applied,omitempty"`
 	ClamshellBatteryActiveSince time.Time            `json:"clamshell_battery_active_since,omitempty"`
 	ThermalThrottled            bool                 `json:"thermal_throttled,omitempty"`
+	LastTransitionEvent         string               `json:"last_transition_event,omitempty"`
 }
 
 // EffectiveBatteryGuardThreshold returns the configured Battery Guard threshold or the default (20%).

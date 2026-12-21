@@ -4,28 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 
 	"awake/internal/domain"
 	"awake/internal/platform"
-	"awake/internal/store"
 )
 
 type DoctorCheck struct {
 	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
+	Status string `json:"status"` // "ok", "warn", "info"
 	Detail string `json:"detail"`
 }
 
 type DoctorReport struct {
-	OS           string                 `json:"os"`
-	Arch         string                 `json:"arch"`
-	Capabilities *platform.Capabilities `json:"capabilities,omitempty"`
-	Status       Status                 `json:"status"`
-	HistoryCount int                    `json:"history_count"`
-	Checks       []DoctorCheck          `json:"checks"`
+	Platform string        `json:"platform"`
+	Arch     string        `json:"arch"`
+	Checks   []DoctorCheck `json:"checks"`
 }
 
 func (c *CLI) doctor(ctx context.Context, args []string) error {
@@ -33,49 +31,83 @@ func (c *CLI) doctor(ctx context.Context, args []string) error {
 	if len(args) != 0 && !jsonOutput {
 		return fmt.Errorf("usage: awake doctor [--json]")
 	}
-	eval, err := c.coordinator.Tick(ctx)
-	if err != nil {
-		return err
-	}
-	state, err := c.coordinator.Read()
-	if err != nil {
-		return err
-	}
-	st := statusFrom(state, eval)
-	history, _ := c.coordinator.History(0)
 
 	report := DoctorReport{
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Status:       st,
-		HistoryCount: len(history),
-	}
-	if cp, ok := c.identity.(platform.CapabilityProvider); ok {
-		caps := cp.Capabilities()
-		report.Capabilities = &caps
+		Platform: runtime.GOOS,
+		Arch:     runtime.GOARCH,
 	}
 
-	report.Checks = append(report.Checks, DoctorCheck{
-		Name:   "State store",
-		OK:     true,
-		Detail: fmt.Sprintf("schema v%d (%d active requests, %d rules)", state.SchemaVersion, len(st.Requests), len(st.Rules)),
-	})
-	report.Checks = append(report.Checks, DoctorCheck{
-		Name:   "Recovery journal",
-		OK:     !st.RecoveryPending,
-		Detail: doctorRecoveryDetail(st),
-	})
-	report.Checks = append(report.Checks, DoctorCheck{
-		Name:   "Safety guards",
-		OK:     true,
-		Detail: fmt.Sprintf("Battery Guard %v (%d%%), Clamshell limit %s", st.BatteryGuard, st.BatteryGuardThreshold, formatTimeoutMinutes(st.ClamshellTimeoutMinutes)),
-	})
-	if report.Capabilities != nil {
+	// 1. Platform capabilities
+	if cp, ok := c.identity.(platform.CapabilityProvider); ok {
+		caps := cp.Capabilities()
 		report.Checks = append(report.Checks, DoctorCheck{
-			Name:   "Platform engine",
-			OK:     true,
-			Detail: fmt.Sprintf("%s (lid-closed: %v)", report.Capabilities.IdleEngine, report.Capabilities.LidSupportSupported),
+			Name:   "platform",
+			Status: "ok",
+			Detail: fmt.Sprintf("%s (%s) — lid support: %v, display awake: %v", caps.OS, caps.IdleEngine, caps.LidSupportSupported, caps.DisplayAwakeSupported),
 		})
+	} else {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:   "platform",
+			Status: "info",
+			Detail: fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+		})
+	}
+
+	// 2. State & recovery check
+	state, err := c.coordinator.Read()
+	if err != nil {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:   "state",
+			Status: "warn",
+			Detail: fmt.Sprintf("unable to read state: %v", err),
+		})
+	} else {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:   "state",
+			Status: "ok",
+			Detail: fmt.Sprintf("schema v%d — %d lease(s), %d rule(s), battery guard %v (%d%%)",
+				state.SchemaVersion, len(state.Leases), len(state.Rules), state.BatteryGuardEnabled,
+				domain.EffectiveBatteryGuardThreshold(state)),
+		})
+		if state.RecoveryWarning != "" {
+			report.Checks = append(report.Checks, DoctorCheck{
+				Name:   "recovery",
+				Status: "warn",
+				Detail: state.RecoveryWarning,
+			})
+		} else if state.SleepDisabledBaseline != nil && len(state.Leases) == 0 {
+			report.Checks = append(report.Checks, DoctorCheck{
+				Name:   "recovery",
+				Status: "warn",
+				Detail: "SleepDisabled recovery journal present with no active leases; run 'awake recover'",
+			})
+		} else {
+			report.Checks = append(report.Checks, DoctorCheck{
+				Name:   "recovery",
+				Status: "ok",
+				Detail: "no pending sleep-setting recovery",
+			})
+		}
+	}
+
+	// 3. macOS LaunchAgent & sudoers hints
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil {
+			plist := filepath.Join(home, "Library", "LaunchAgents", "app.awake.launcher.plist")
+			if _, statErr := os.Stat(plist); statErr == nil {
+				report.Checks = append(report.Checks, DoctorCheck{
+					Name:   "launch_agent",
+					Status: "ok",
+					Detail: "Start at Login LaunchAgent installed",
+				})
+			} else {
+				report.Checks = append(report.Checks, DoctorCheck{
+					Name:   "launch_agent",
+					Status: "info",
+					Detail: "Start at Login not enabled",
+				})
+			}
+		}
 	}
 
 	if jsonOutput {
@@ -84,26 +116,17 @@ func (c *CLI) doctor(ctx context.Context, args []string) error {
 		return enc.Encode(report)
 	}
 
-	fmt.Fprintf(c.stdout, "Awake Doctor (%s/%s)\n", report.OS, report.Arch)
+	fmt.Fprintf(c.stdout, "Awake Doctor (%s/%s)\n", report.Platform, report.Arch)
 	for _, check := range report.Checks {
-		mark := "✓"
-		if !check.OK {
-			mark = "!"
+		icon := "✓"
+		if check.Status == "warn" {
+			icon = "!"
+		} else if check.Status == "info" {
+			icon = "i"
 		}
-		fmt.Fprintf(c.stdout, "  [%s] %s: %s\n", mark, check.Name, check.Detail)
+		fmt.Fprintf(c.stdout, "  [%s] %-14s %s\n", icon, check.Name, check.Detail)
 	}
-	fmt.Fprintf(c.stdout, "  [i] Recorded transitions in history: %d\n", report.HistoryCount)
 	return nil
-}
-
-func doctorRecoveryDetail(st Status) string {
-	if !st.RecoveryPending {
-		return "clean (no pending sleep recovery)"
-	}
-	if st.RecoveryWarning != "" {
-		return st.RecoveryWarning
-	}
-	return "recovery pending — run 'awake recover'"
 }
 
 func (c *CLI) history(_ context.Context, args []string) error {
@@ -119,7 +142,7 @@ func (c *CLI) history(_ context.Context, args []string) error {
 			}
 			n, err := strconv.Atoi(args[i+1])
 			if err != nil || n < 0 {
-				return fmt.Errorf("--limit must be a non-negative integer")
+				return fmt.Errorf("invalid --limit value %q", args[i+1])
 			}
 			limit = n
 			i++
@@ -127,12 +150,10 @@ func (c *CLI) history(_ context.Context, args []string) error {
 			return fmt.Errorf("usage: awake history [--limit N] [--json]")
 		}
 	}
-	events, err := c.coordinator.History(limit)
+
+	events, err := c.coordinator.ReadHistory(limit)
 	if err != nil {
 		return err
-	}
-	if events == nil {
-		events = []store.HistoryEvent{}
 	}
 	if jsonOutput {
 		enc := json.NewEncoder(c.stdout)
@@ -140,31 +161,15 @@ func (c *CLI) history(_ context.Context, args []string) error {
 		return enc.Encode(events)
 	}
 	if len(events) == 0 {
-		fmt.Fprintln(c.stdout, "No Awake history recorded yet.")
+		fmt.Fprintln(c.stdout, "No Awake session history recorded yet.")
 		return nil
 	}
 	for _, ev := range events {
-		reason := strings.TrimSpace(ev.Reason)
-		if reason != "" {
-			fmt.Fprintf(c.stdout, "%s  %-16s  %s\n", ev.Timestamp.Local().Format("2006-01-02 15:04:05"), ev.Event, reason)
-		} else {
-			fmt.Fprintf(c.stdout, "%s  %s\n", ev.Timestamp.Local().Format("2006-01-02 15:04:05"), ev.Event)
+		reason := ""
+		if strings.TrimSpace(ev.Reason) != "" {
+			reason = " — " + ev.Reason
 		}
+		fmt.Fprintf(c.stdout, "%s  %-16s%s\n", ev.Timestamp.Local().Format("2006-01-02 15:04:05"), ev.Event, reason)
 	}
 	return nil
-}
-
-func formatEventReason(requests []domain.Lease) string {
-	if len(requests) == 0 {
-		return ""
-	}
-	reasons := make([]string, 0, len(requests))
-	for _, req := range requests {
-		if req.Reason != "" {
-			reasons = append(reasons, req.Reason)
-		} else if req.ID != "" {
-			reasons = append(reasons, req.ID)
-		}
-	}
-	return strings.Join(reasons, ", ")
 }

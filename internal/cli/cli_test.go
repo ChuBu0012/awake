@@ -690,6 +690,52 @@ func TestConfigurableGuardsAndSmartAppRuleModeCLI(t *testing.T) {
 	}
 }
 
+func TestDoctorAndHistoryCommands(t *testing.T) {
+	now := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	// Trigger transitions: activated -> inactive
+	if err := app.Run(context.Background(), []string{"on", "1h", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Run(context.Background(), []string{"off", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Check awake history --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"history", "--limit", "10", "--json"}); err != nil {
+		t.Fatalf("awake history --json failed: %v", err)
+	}
+	var events []store.HistoryEvent
+	if err := json.Unmarshal(outBuf.Bytes(), &events); err != nil {
+		t.Fatalf("decode history json: %v", err)
+	}
+	if len(events) < 2 || events[0].Event != "activated" || events[1].Event != "inactive" {
+		t.Fatalf("unexpected history transitions: %+v", events)
+	}
+
+	// Check awake doctor --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"doctor", "--json"}); err != nil {
+		t.Fatalf("awake doctor --json failed: %v", err)
+	}
+	var report DoctorReport
+	if err := json.Unmarshal(outBuf.Bytes(), &report); err != nil {
+		t.Fatalf("decode doctor json: %v", err)
+	}
+	if len(report.Checks) < 2 {
+		t.Fatalf("expected doctor checks, got %+v", report)
+	}
+}
+
 func TestDisplayAwakeACOnlyAndSnoozeCLI(t *testing.T) {
 	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
 	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}

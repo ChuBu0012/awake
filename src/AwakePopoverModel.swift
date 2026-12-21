@@ -355,6 +355,17 @@ final class AwakePopoverModel: ObservableObject {
         performAction(["recover"])
     }
 
+    func fetchHistoryJSON(limit: Int = 15, completion: @escaping (Data?) -> Void) {
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            let result = self.runCLI(["history", "--limit", "\(limit)", "--json"])
+            let data = result.succeeded ? result.stdout.data(using: .utf8) : nil
+            DispatchQueue.main.async {
+                completion(data)
+            }
+        }
+    }
+
     func requestSudoersPermission(completion: ((Bool) -> Void)? = nil) {
         PermissionManager.configureSudoers { [weak self] result in
             switch result {

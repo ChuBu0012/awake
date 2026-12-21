@@ -12,10 +12,11 @@ import (
 
 const maxHistoryEntries = 50
 
-// HistoryEvent records a state transition in ~/.config/awake/history.jsonl.
+// HistoryEvent records a state transition in Awake's local ring buffer.
 type HistoryEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 	Event     string    `json:"event"`
+	Active    bool      `json:"active"`
 	Reason    string    `json:"reason,omitempty"`
 }
 
@@ -23,23 +24,23 @@ func (s *Store) historyPath() string {
 	return filepath.Join(s.dir, "history.jsonl")
 }
 
-// AppendHistory appends a transition event and trims the file to the newest 50 entries.
+// AppendHistory appends a transition event and trims the log to the latest 50 entries.
 func (s *Store) AppendHistory(event HistoryEvent) error {
-	if strings.TrimSpace(event.Event) == "" {
-		return nil
-	}
 	if event.Timestamp.IsZero() {
-		event.Timestamp = time.Now().UTC()
+		event.Timestamp = time.Now()
 	}
-	existing, _ := s.ReadHistory(0)
+	existing, err := s.ReadHistory(0)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		existing = nil
+	}
 	existing = append(existing, event)
 	if len(existing) > maxHistoryEntries {
 		existing = existing[len(existing)-maxHistoryEntries:]
 	}
 
 	var buf strings.Builder
-	for _, entry := range existing {
-		line, err := json.Marshal(entry)
+	for _, item := range existing {
+		line, err := json.Marshal(item)
 		if err != nil {
 			continue
 		}
@@ -67,8 +68,7 @@ func (s *Store) AppendHistory(event HistoryEvent) error {
 	return os.Rename(tmpPath, s.historyPath())
 }
 
-// ReadHistory returns recent history events ordered oldest-to-newest.
-// If limit > 0, at most the newest `limit` entries are returned.
+// ReadHistory returns recorded events in chronological order. If limit > 0, returns at most the latest limit entries.
 func (s *Store) ReadHistory(limit int) ([]HistoryEvent, error) {
 	file, err := os.Open(s.historyPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -79,16 +79,16 @@ func (s *Store) ReadHistory(limit int) ([]HistoryEvent, error) {
 	}
 	defer file.Close()
 
-	events := make([]HistoryEvent, 0, maxHistoryEntries)
+	var events []HistoryEvent
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-		var entry HistoryEvent
-		if err := json.Unmarshal([]byte(line), &entry); err == nil && entry.Event != "" {
-			events = append(events, entry)
+		var ev HistoryEvent
+		if err := json.Unmarshal([]byte(line), &ev); err == nil {
+			events = append(events, ev)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -96,6 +96,9 @@ func (s *Store) ReadHistory(limit int) ([]HistoryEvent, error) {
 	}
 	if limit > 0 && len(events) > limit {
 		events = events[len(events)-limit:]
+	}
+	if events == nil {
+		return []HistoryEvent{}, nil
 	}
 	return events, nil
 }

@@ -184,8 +184,27 @@ final class AwakeSettingsModel: ObservableObject {
     @Published var sudoersConfigured: Bool = false
     @Published var isCheckingSudoers: Bool = false
     @Published var pmsetOutput: String = ""
+    @Published var sleepBlockers: [SleepBlocker] = []
+    @Published var historyEvents: [HistoryEntry] = []
     @Published var isTestingAssertion: Bool = false
     @Published var testResultSummary: String? = nil
+
+    struct SleepBlocker: Identifiable, Hashable {
+        let id: String
+        let pid: String
+        let processName: String
+        let assertionType: String
+        let reason: String
+        let isAwake: Bool
+    }
+
+    struct HistoryEntry: Decodable, Identifiable, Hashable {
+        let timestamp: Date
+        let event: String
+        let reason: String?
+
+        var id: String { "\(timestamp.timeIntervalSince1970)-\(event)-\(reason ?? "")" }
+    }
 
     // Add Rule Sheet State
     @Published var showingAddRuleSheet: Bool = false
@@ -272,6 +291,64 @@ final class AwakeSettingsModel: ObservableObject {
 
             DispatchQueue.main.async {
                 self?.pmsetOutput = text
+                self?.sleepBlockers = Self.parseSleepBlockers(from: text)
+            }
+        }
+    }
+
+    static func parseSleepBlockers(from pmsetOutput: String) -> [SleepBlocker] {
+        // Matches lines like: pid 412(caffeinate): [0x0000...] 00:01:23 PreventUserIdleSystemSleep named: "..."
+        let pattern = #"pid\s+(\d+)\(([^)]+)\):.*?\b(PreventUserIdleSystemSleep|PreventSystemSleep|PreventUserIdleDisplaySleep|NoIdleSleepAssertion|NoDisplaySleepAssertion)\b(?:\s+named:\s+"([^"]*)")?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var results: [SleepBlocker] = []
+        var seen = Set<String>()
+        for line in pmsetOutput.components(separatedBy: .newlines) {
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let pidRange = Range(match.range(at: 1), in: line),
+                  let procRange = Range(match.range(at: 2), in: line),
+                  let typeRange = Range(match.range(at: 3), in: line) else { continue }
+            let pid = String(line[pidRange])
+            let proc = String(line[procRange])
+            let assertionType = String(line[typeRange])
+            let reason: String
+            if match.range(at: 4).location != NSNotFound, let rRange = Range(match.range(at: 4), in: line) {
+                reason = String(line[rRange])
+            } else {
+                reason = ""
+            }
+            let key = "\(pid)-\(proc)-\(assertionType)-\(reason)"
+            if seen.insert(key).inserted {
+                results.append(SleepBlocker(
+                    id: key,
+                    pid: pid,
+                    processName: proc,
+                    assertionType: assertionType,
+                    reason: reason,
+                    isAwake: proc == "caffeinate" || reason.localizedCaseInsensitiveContains("awake")
+                ))
+            }
+        }
+        return results
+    }
+
+    func loadRecentHistory(model: AwakePopoverModel) {
+        model.fetchHistoryJSON(limit: 15) { [weak self] data in
+            guard let data else { return }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                let value = try container.decode(String.self)
+                let fractional = ISO8601DateFormatter()
+                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = fractional.date(from: value) { return date }
+                let standard = ISO8601DateFormatter()
+                standard.formatOptions = [.withInternetDateTime]
+                if let date = standard.date(from: value) { return date }
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date: \(value)")
+            }
+            if let entries = try? decoder.decode([HistoryEntry].self, from: data) {
+                self?.historyEvents = entries.reversed()
             }
         }
     }
@@ -298,6 +375,7 @@ final class AwakeSettingsModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.pmsetOutput = output
+                    self.sleepBlockers = Self.parseSleepBlockers(from: output)
                     let hasCaffeinate = output.contains("caffeinate")
                     let hasIdleSleep = output.contains("PreventUserIdleSystemSleep")
 

@@ -62,6 +62,14 @@ func (c *Coordinator) Read() (domain.State, error) {
 	return c.state.Read()
 }
 
+func (c *Coordinator) ReadHistory(limit int) ([]store.HistoryEvent, error) {
+	return c.state.ReadHistory(limit)
+}
+
+func (c *Coordinator) History(limit int) ([]store.HistoryEvent, error) {
+	return c.state.ReadHistory(limit)
+}
+
 func (c *Coordinator) ActivateManual(ctx context.Context, duration time.Duration, owner *domain.ProcessID) error {
 	return c.ActivateManualWithLid(ctx, duration, owner, false)
 }
@@ -194,6 +202,11 @@ func (c *Coordinator) Recover(ctx context.Context) error {
 		}
 		state.LegacyAssertionPID = nil
 		state.RecoveryWarning = ""
+		_ = c.state.AppendHistory(store.HistoryEvent{
+			Timestamp: c.now().UTC(),
+			Event:     "recovered",
+			Reason:    "sleep setting recovery check",
+		})
 		return nil
 	})
 }
@@ -488,6 +501,15 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 		if err := c.reconcileLid(ctx, state, result, save); err != nil {
 			return err
 		}
+		nextEvent, nextReason := classifyTransition(result)
+		if nextEvent != state.LastTransitionEvent && !(state.LastTransitionEvent == "" && nextEvent == "inactive") {
+			state.LastTransitionEvent = nextEvent
+			_ = c.state.AppendHistory(store.HistoryEvent{
+				Timestamp: now.UTC(),
+				Event:     nextEvent,
+				Reason:    nextReason,
+			})
+		}
 		return nil
 	})
 	if err != nil {
@@ -559,6 +581,31 @@ func hasEnabledRules(rules []domain.Rule) bool {
 		}
 	}
 	return false
+}
+
+func classifyTransition(eval domain.Evaluation) (string, string) {
+	reasons := make([]string, 0, len(eval.Requests))
+	for _, req := range eval.Requests {
+		if req.Reason != "" {
+			reasons = append(reasons, req.Reason)
+		} else if req.ID != "" {
+			reasons = append(reasons, req.ID)
+		}
+	}
+	reasonText := strings.Join(reasons, ", ")
+	if eval.ThermalSuppressed {
+		return "paused_thermal", reasonText
+	}
+	if eval.BatterySuppressed {
+		return "paused_battery", reasonText
+	}
+	if eval.ClamshellTimedOut {
+		return "paused_clamshell", reasonText
+	}
+	if eval.Effective {
+		return "activated", reasonText
+	}
+	return "inactive", ""
 }
 
 func (c *Coordinator) reconcileLid(ctx context.Context, state *domain.State, evaluation domain.Evaluation, save func() error) error {

@@ -98,6 +98,10 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		return c.mcp(ctx, args)
 	case "hooks":
 		return c.hooks(ctx, args)
+	case "doctor":
+		return c.doctor(ctx, args)
+	case "history":
+		return c.history(ctx, args)
 	case "test", "verify":
 		return c.verify(ctx)
 	case "stop-automation":
@@ -857,6 +861,8 @@ func (c *CLI) help() {
 	fmt.Fprintln(c.stdout, "  awake rule app|process|mode|enable|disable|remove ... [--json]")
 	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support|display-awake|automations-ac-only|battery-threshold|clamshell-timeout <value> [--json]")
 	fmt.Fprintln(c.stdout, "  awake verify")
+	fmt.Fprintln(c.stdout, "  awake doctor [--json]")
+	fmt.Fprintln(c.stdout, "  awake history [--limit N] [--json]")
 	fmt.Fprintln(c.stdout, "  awake setup")
 	fmt.Fprintln(c.stdout, "  awake recover")
 }
