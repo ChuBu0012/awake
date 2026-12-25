@@ -5,6 +5,7 @@ package macos
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -13,10 +14,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"awake/internal/domain"
+	"awake/internal/platform"
 )
 
 type Runner interface {
@@ -24,18 +27,35 @@ type Runner interface {
 }
 
 type Adapter struct {
-	runner Runner
-	signal func(int, syscall.Signal) error
+	runner          Runner
+	signal          func(int, syscall.Signal) error
+	useNativeBootID bool
+
+	bootMu sync.Mutex
+	bootID string
 }
 
-func New() *Adapter { return NewWithRunner(execRunner{}) }
+func New() *Adapter {
+	return &Adapter{runner: execRunner{}, signal: syscall.Kill, useNativeBootID: true}
+}
+
+func (a *Adapter) Capabilities() platform.Capabilities {
+	return platform.Capabilities{
+		OS:                    "darwin",
+		IdleEngine:            "/usr/bin/caffeinate",
+		LidSupportSupported:   true,
+		LidSupportMethod:      "sudo /usr/bin/pmset -a disablesleep 0|1",
+		BatterySupported:      true,
+		DisplayAwakeSupported: true,
+	}
+}
 
 func NewWithRunner(runner Runner) *Adapter {
 	return NewWithRunnerAndSignaler(runner, syscall.Kill)
 }
 
 func NewWithRunnerAndSignaler(runner Runner, signal func(int, syscall.Signal) error) *Adapter {
-	return &Adapter{runner: runner, signal: signal}
+	return &Adapter{runner: runner, signal: signal, useNativeBootID: false}
 }
 
 func (a *Adapter) ReadPower(ctx context.Context) (domain.PowerState, error) {
@@ -58,11 +78,24 @@ func (a *Adapter) ReadPower(ctx context.Context) (domain.PowerState, error) {
 }
 
 func (a *Adapter) Observe(ctx context.Context) (domain.Observation, error) {
-	output, err := a.runner.Run(ctx, "/bin/ps", "-axo", "%cpu=,comm=")
+	processes, err := a.ObserveProcesses(ctx)
 	if err != nil {
 		return domain.Observation{}, err
 	}
-	observation := domain.Observation{}
+	lidClosed, _ := a.ReadLidClosed(ctx)
+	return domain.Observation{
+		Processes: processes,
+		LidClosed: lidClosed,
+		LidKnown:  true,
+	}, nil
+}
+
+func (a *Adapter) ObserveProcesses(ctx context.Context) ([]domain.Process, error) {
+	output, err := a.runner.Run(ctx, "/bin/ps", "-axo", "%cpu=,comm=")
+	if err != nil {
+		return nil, err
+	}
+	var processes []domain.Process
 	scanner := bufio.NewScanner(strings.NewReader(string(output)))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -75,27 +108,119 @@ func (a *Adapter) Observe(ctx context.Context) (domain.Observation, error) {
 			fullPath := strings.Join(fields[1:], " ")
 			name := filepath.Base(fullPath)
 			if name != "" {
-				observation.Processes = append(observation.Processes, domain.Process{
+				processes = append(processes, domain.Process{
 					Name:       name,
+					Path:       fullPath,
 					CPUPercent: cpuVal,
 				})
 			}
 		} else if len(fields) == 1 {
 			name := filepath.Base(fields[0])
 			if name != "" {
-				observation.Processes = append(observation.Processes, domain.Process{Name: name})
+				processes = append(processes, domain.Process{Name: name, Path: fields[0]})
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return domain.Observation{}, err
+		return nil, err
 	}
-	if ioregOut, err := a.runner.Run(ctx, "/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState"); err == nil {
-		if strings.Contains(string(ioregOut), `"AppleClamshellState" = Yes`) {
-			observation.LidClosed = true
+	return processes, nil
+}
+
+func (a *Adapter) ReadLidClosed(ctx context.Context) (bool, error) {
+	ioregOut, err := a.runner.Run(ctx, "/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState")
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(string(ioregOut), `"AppleClamshellState" = Yes`), nil
+}
+
+func (a *Adapter) readBootID(ctx context.Context) (string, error) {
+	a.bootMu.Lock()
+	if a.bootID != "" {
+		id := a.bootID
+		a.bootMu.Unlock()
+		return id, nil
+	}
+	a.bootMu.Unlock()
+
+	var id string
+	if a.useNativeBootID {
+		if raw, err := syscall.Sysctl("kern.boottime"); err == nil && len(raw) >= 12 {
+			b := []byte(raw)
+			sec := int64(binary.LittleEndian.Uint64(b[0:8]))
+			usec := int32(binary.LittleEndian.Uint32(b[8:12]))
+			if sec > 0 {
+				id = fmt.Sprintf("{ sec = %d, usec = %d }", sec, usec)
+			}
 		}
 	}
-	return observation, nil
+	if id == "" {
+		bootOutput, err := a.runner.Run(ctx, "/usr/sbin/sysctl", "-n", "kern.boottime")
+		if err != nil {
+			return "", err
+		}
+		id = strings.TrimSpace(string(bootOutput))
+		if id == "" {
+			return "", fmt.Errorf("sysctl returned empty kern.boottime")
+		}
+	}
+
+	a.bootMu.Lock()
+	a.bootID = id
+	a.bootMu.Unlock()
+	return id, nil
+}
+
+type parsedProcess struct {
+	pid       int
+	startTime string
+	name      string
+}
+
+// parsePSIdentityLines parses output from `ps -p <pids> -o pid=,lstart=,comm=`.
+// BSD lstart always consists of 5 whitespace-separated tokens: Day Mon DD HH:MM:SS YYYY.
+func parsePSIdentityLines(output []byte) map[int]parsedProcess {
+	result := make(map[int]parsedProcess)
+	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var tokens [6]string
+		rest := line
+		ok := true
+		for i := 0; i < 6; i++ {
+			rest = strings.TrimLeft(rest, " \t")
+			if rest == "" {
+				ok = false
+				break
+			}
+			idx := strings.IndexAny(rest, " \t")
+			if idx < 0 {
+				ok = false
+				break
+			}
+			tokens[i] = rest[:idx]
+			rest = rest[idx:]
+		}
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(tokens[0])
+		if err != nil || pid <= 0 {
+			continue
+		}
+		comm := strings.TrimSpace(rest)
+		name := filepath.Base(comm)
+		if name == "" || name == "." {
+			continue
+		}
+		startTime := strings.Join(tokens[1:6], " ")
+		result[pid] = parsedProcess{pid: pid, startTime: startTime, name: name}
+	}
+	return result
 }
 
 func (a *Adapter) ProcessIdentity(ctx context.Context, pid int) (domain.ProcessID, string, error) {
@@ -103,24 +228,59 @@ func (a *Adapter) ProcessIdentity(ctx context.Context, pid int) (domain.ProcessI
 		return domain.ProcessID{}, "", fmt.Errorf("invalid process ID")
 	}
 	pidText := strconv.Itoa(pid)
-	nameOutput, err := a.runner.Run(ctx, "/bin/ps", "-p", pidText, "-o", "comm=")
+	output, err := a.runner.Run(ctx, "/bin/ps", "-p", pidText, "-o", "pid=,lstart=,comm=")
 	if err != nil {
+		if strings.TrimSpace(string(output)) == "" {
+			return domain.ProcessID{}, "", os.ErrProcessDone
+		}
 		return domain.ProcessID{}, "", err
 	}
-	startOutput, err := a.runner.Run(ctx, "/bin/ps", "-p", pidText, "-o", "lstart=")
-	if err != nil {
-		return domain.ProcessID{}, "", err
-	}
-	start := strings.TrimSpace(string(startOutput))
-	name := filepath.Base(strings.TrimSpace(string(nameOutput)))
-	if start == "" || name == "" {
+	parsed := parsePSIdentityLines(output)
+	entry, ok := parsed[pid]
+	if !ok {
 		return domain.ProcessID{}, "", os.ErrProcessDone
 	}
-	bootOutput, err := a.runner.Run(ctx, "/usr/sbin/sysctl", "-n", "kern.boottime")
+	bootID, err := a.readBootID(ctx)
 	if err != nil {
 		return domain.ProcessID{}, "", err
 	}
-	return domain.ProcessID{PID: pid, StartTime: start, BootID: strings.TrimSpace(string(bootOutput))}, name, nil
+	return domain.ProcessID{PID: pid, StartTime: entry.startTime, BootID: bootID}, entry.name, nil
+}
+
+func (a *Adapter) ProcessesAlive(ctx context.Context, ids []domain.ProcessID) map[domain.ProcessID]bool {
+	alive := make(map[domain.ProcessID]bool, len(ids))
+	if len(ids) == 0 {
+		return alive
+	}
+	bootID, err := a.readBootID(ctx)
+	if err != nil {
+		return alive
+	}
+	seen := make(map[int]struct{}, len(ids))
+	pidArgs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id.PID <= 1 || id.StartTime == "" || id.BootID != bootID {
+			continue
+		}
+		if _, dup := seen[id.PID]; !dup {
+			seen[id.PID] = struct{}{}
+			pidArgs = append(pidArgs, strconv.Itoa(id.PID))
+		}
+	}
+	if len(pidArgs) == 0 {
+		return alive
+	}
+	output, err := a.runner.Run(ctx, "/bin/ps", "-p", strings.Join(pidArgs, ","), "-o", "pid=,lstart=,comm=")
+	if err != nil && strings.TrimSpace(string(output)) == "" {
+		return alive
+	}
+	parsed := parsePSIdentityLines(output)
+	for _, id := range ids {
+		if entry, ok := parsed[id.PID]; ok && entry.startTime == id.StartTime && id.BootID == bootID {
+			alive[id] = true
+		}
+	}
+	return alive
 }
 
 func (a *Adapter) ProcessAlive(id domain.ProcessID) bool {
@@ -131,10 +291,17 @@ func (a *Adapter) ProcessAlive(id domain.ProcessID) bool {
 }
 
 func (a *Adapter) StartAssertion(ctx context.Context, requestID string, owner *domain.ProcessID) (domain.ProcessID, error) {
+	return a.StartAssertionWithDisplay(ctx, requestID, owner, false)
+}
+
+func (a *Adapter) StartAssertionWithDisplay(ctx context.Context, requestID string, owner *domain.ProcessID, keepDisplay bool) (domain.ProcessID, error) {
 	if strings.TrimSpace(requestID) == "" {
 		return domain.ProcessID{}, fmt.Errorf("assertion request ID is required")
 	}
 	args := []string{"-i"}
+	if keepDisplay {
+		args = append(args, "-d")
+	}
 	if owner != nil {
 		if owner.PID <= 1 || owner.StartTime == "" || owner.BootID == "" {
 			return domain.ProcessID{}, fmt.Errorf("assertion owner identity is incomplete")

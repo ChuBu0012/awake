@@ -7,13 +7,16 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-test:
-    name: Build & Verify (macOS Apple Silicon)
+    name: Build & Verify (macOS Universal)
     runs-on: macos-15
 
     steps:
@@ -23,7 +26,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version: '1.26.4'
           cache: true
 
       - name: Validate Shell Scripts Syntax
@@ -32,38 +35,65 @@ jobs:
           bash -n bin/awake
           bash -n scripts/*.sh
 
-      - name: Run Go Unit Tests & Vet
+      - name: Run Go Unit Tests (with Race Detector) & Vet
         run: |
-          echo "==> Running Go unit tests..."
-          go test -v ./...
+          echo "==> Running Go unit tests with -race..."
+          go test -v -count=1 -race ./...
           echo "==> Running Go vet..."
           go vet ./...
+
+      - name: Run Vulnerability Check (govulncheck)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
 
       - name: Run Swift Logic Tests
         run: |
           echo "==> Running Swift status logic tests..."
           ./scripts/test-swift-status.sh
 
-      - name: Build Awake Application Bundle
+      - name: Build Universal Awake Application Bundle (arm64 + x86_64)
         run: |
-          echo "==> Compiling native Swift and Go binaries..."
-          make build
+          echo "==> Compiling Universal native Swift and Go binaries..."
+          make universal
 
-      - name: Verify macOS Minimum Deployment Target
+      - name: Package Unsigned Release Preview (.dmg, .zip, CLI tarball, SHA-256)
         run: |
-          echo "==> Verifying minimum macOS 12.0+ deployment target..."
-          ./scripts/verify-macos-target.sh build/Awake.app/Contents/MacOS/Awake build/awake build/Awake.app/Contents/Info.plist
-
-      - name: Package Unsigned Release Preview (.dmg and .zip)
-        run: |
-          echo "==> Creating distributable DMG and ZIP..."
-          make preview
+          echo "==> Creating distributable Universal DMG, ZIP, and checksums..."
+          UNIVERSAL=1 make preview
 
       - name: Upload Release Preview Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Awake-preview-darwin-arm64
+          name: Awake-preview-darwin-universal
           path: |
             build/Awake.dmg
             build/Awake.zip
+            build/awake-darwin-universal.tar.gz
+            build/SHA256SUMS.txt
           retention-days: 14
+
+  cross-platform-cli:
+    name: CLI Build & Test (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: true
+
+      - name: Run Go Unit Tests & Vet
+        run: |
+          go test -v -count=1 ./...
+          go vet ./...
+
+      - name: Build Awake CLI
+        run: go build -trimpath ./cmd/awake

@@ -27,6 +27,24 @@ type Adapter interface {
 	SetSleepDisabled(context.Context, bool) error
 }
 
+// SelectiveObserver is an optional Adapter extension allowing Tick to skip
+// process scans and lid queries when no active rule or battery condition needs them.
+type SelectiveObserver interface {
+	ObserveProcesses(context.Context) ([]domain.Process, error)
+	ReadLidClosed(context.Context) (bool, error)
+}
+
+// BatchProcessChecker is an optional Adapter extension allowing Tick to verify
+// liveness of multiple PIDs in a single OS call.
+type BatchProcessChecker interface {
+	ProcessesAlive(context.Context, []domain.ProcessID) map[domain.ProcessID]bool
+}
+
+// DisplayAssertionAdapter is an optional Adapter extension supporting display-awake assertions.
+type DisplayAssertionAdapter interface {
+	StartAssertionWithDisplay(context.Context, string, *domain.ProcessID, bool) (domain.ProcessID, error)
+}
+
 type Coordinator struct {
 	state   *store.Store
 	adapter Adapter
@@ -42,6 +60,14 @@ func New(state *store.Store, adapter Adapter, now func() time.Time) *Coordinator
 
 func (c *Coordinator) Read() (domain.State, error) {
 	return c.state.Read()
+}
+
+func (c *Coordinator) ReadHistory(limit int) ([]store.HistoryEvent, error) {
+	return c.state.ReadHistory(limit)
+}
+
+func (c *Coordinator) History(limit int) ([]store.HistoryEvent, error) {
+	return c.state.ReadHistory(limit)
 }
 
 func (c *Coordinator) ActivateManual(ctx context.Context, duration time.Duration, owner *domain.ProcessID) error {
@@ -157,6 +183,7 @@ func (c *Coordinator) SetAutomationOwner(ctx context.Context, owner domain.Proce
 func (c *Coordinator) StopAutomation(ctx context.Context) error {
 	return c.state.Update(ctx, func(state *domain.State) error {
 		state.AutomationOwner = nil
+		state.ThermalThrottled = false
 		return nil
 	})
 }
@@ -175,6 +202,11 @@ func (c *Coordinator) Recover(ctx context.Context) error {
 		}
 		state.LegacyAssertionPID = nil
 		state.RecoveryWarning = ""
+		_ = c.state.AppendHistory(store.HistoryEvent{
+			Timestamp: c.now().UTC(),
+			Event:     "recovered",
+			Reason:    "sleep setting recovery check",
+		})
 		return nil
 	})
 }
@@ -185,6 +217,7 @@ func (c *Coordinator) EndSession(ctx context.Context) error {
 	return c.state.Update(ctx, func(state *domain.State) error {
 		removeSource(state, domain.SourceManual)
 		state.AutomationOwner = nil
+		state.ThermalThrottled = false
 		return nil
 	})
 }
@@ -192,6 +225,30 @@ func (c *Coordinator) EndSession(ctx context.Context) error {
 func (c *Coordinator) SetBatteryGuard(ctx context.Context, enabled bool) error {
 	return c.state.Update(ctx, func(state *domain.State) error {
 		state.BatteryGuardEnabled = enabled
+		return nil
+	})
+}
+
+func (c *Coordinator) SetBatteryGuardThreshold(ctx context.Context, percent int) error {
+	if percent < domain.MinBatteryGuardThreshold || percent > domain.MaxBatteryGuardThreshold {
+		return fmt.Errorf("battery guard threshold must be between %d and %d percent", domain.MinBatteryGuardThreshold, domain.MaxBatteryGuardThreshold)
+	}
+	return c.state.Update(ctx, func(state *domain.State) error {
+		state.BatteryGuardThreshold = percent
+		return nil
+	})
+}
+
+func (c *Coordinator) SetClamshellTimeoutMinutes(ctx context.Context, minutes int) error {
+	if minutes != 0 && (minutes < domain.MinClamshellTimeoutMinutes || minutes > domain.MaxClamshellTimeoutMinutes) {
+		return fmt.Errorf("clamshell timeout must be 0 (unlimited) or between %d and %d minutes", domain.MinClamshellTimeoutMinutes, domain.MaxClamshellTimeoutMinutes)
+	}
+	return c.state.Update(ctx, func(state *domain.State) error {
+		val := minutes
+		state.ClamshellTimeoutMinutes = &val
+		if minutes == 0 {
+			state.ClamshellBatteryActiveSince = time.Time{}
+		}
 		return nil
 	})
 }
@@ -208,29 +265,113 @@ func (c *Coordinator) SetLidSupport(ctx context.Context, enabled bool) error {
 	})
 }
 
+func (c *Coordinator) SetDisplayAwake(ctx context.Context, enabled bool) error {
+	return c.state.Update(ctx, func(state *domain.State) error {
+		state.DisplayAwakeEnabled = enabled
+		return nil
+	})
+}
+
+func (c *Coordinator) SetAutomationsACOnly(ctx context.Context, enabled bool) error {
+	return c.state.Update(ctx, func(state *domain.State) error {
+		state.AutomationsACOnly = enabled
+		return nil
+	})
+}
+
+func (c *Coordinator) Snooze(ctx context.Context, duration time.Duration) error {
+	if duration < 0 {
+		return fmt.Errorf("snooze duration cannot be negative")
+	}
+	now := c.now()
+	return c.state.Update(ctx, func(state *domain.State) error {
+		if duration == 0 {
+			state.SnoozeUntil = time.Time{}
+		} else {
+			state.SnoozeUntil = now.Add(duration)
+		}
+		return nil
+	})
+}
+
 func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) (domain.Evaluation, error) {
-	power, err := c.adapter.ReadPower(ctx)
-	if err != nil {
-		return domain.Evaluation{}, fmt.Errorf("read power state: %w", err)
+	hasObserved := len(observed) > 0
+
+	var power domain.PowerState
+	if hasObserved && observed[0].Power != nil {
+		power = *observed[0].Power
+	} else {
+		var err error
+		power, err = c.adapter.ReadPower(ctx)
+		if err != nil {
+			return domain.Evaluation{}, fmt.Errorf("read power state: %w", err)
+		}
 	}
-	observation, err := c.adapter.Observe(ctx)
-	if err != nil {
-		return domain.Evaluation{}, fmt.Errorf("read activity state: %w", err)
-	}
-	if len(observed) > 0 {
+
+	selective, hasSelective := c.adapter.(SelectiveObserver)
+	var observation domain.Observation
+	processesRead := false
+	lidRead := false
+
+	if hasObserved {
 		observation.OpenBundleIDs = append([]string(nil), observed[0].OpenBundleIDs...)
 		if observed[0].Processes != nil {
 			observation.Processes = append([]domain.Process(nil), observed[0].Processes...)
+			processesRead = true
+		}
+		if observed[0].LidKnown || observed[0].LidClosed {
+			observation.LidClosed = observed[0].LidClosed
+			observation.LidKnown = true
+			lidRead = true
 		}
 	}
+
+	if hasSelective {
+		peek, peekErr := c.state.Read()
+		if peekErr == nil {
+			if !processesRead && peek.AutomationOwner != nil && hasEnabledWorkProcessRule(peek.Rules) {
+				procs, err := selective.ObserveProcesses(ctx)
+				if err != nil {
+					return domain.Evaluation{}, fmt.Errorf("read activity state: %w", err)
+				}
+				observation.Processes = procs
+				processesRead = true
+			}
+			if !lidRead && domain.EffectiveClamshellTimeout(peek) > 0 && !power.OnAC && power.BatteryKnown && (len(peek.Leases) > 0 || (peek.AutomationOwner != nil && hasEnabledRules(peek.Rules))) {
+				lid, err := selective.ReadLidClosed(ctx)
+				if err == nil {
+					observation.LidClosed = lid
+					observation.LidKnown = true
+				}
+				lidRead = true
+			}
+		}
+	} else {
+		var err error
+		obs, err := c.adapter.Observe(ctx)
+		if err != nil {
+			return domain.Evaluation{}, fmt.Errorf("read activity state: %w", err)
+		}
+		if !processesRead {
+			observation.Processes = obs.Processes
+			processesRead = true
+		}
+		if !lidRead {
+			observation.LidClosed = obs.LidClosed
+			lidRead = true
+		}
+	}
+
 	var result domain.Evaluation
 	var started []domain.ProcessID
 	var assertionsSaved bool
-	err = c.state.Transact(ctx, func(state *domain.State, save func() error) error {
+	err := c.state.Transact(ctx, func(state *domain.State, save func() error) error {
 		now := c.now()
-		pruneLeases(state, now, c.adapter.ProcessAlive)
-		if state.AutomationOwner != nil && !c.adapter.ProcessAlive(*state.AutomationOwner) {
+		aliveCheck := c.buildAliveChecker(ctx, state)
+		pruneLeases(state, now, aliveCheck)
+		if state.AutomationOwner != nil && !aliveCheck(*state.AutomationOwner) {
 			state.AutomationOwner = nil
+			state.ThermalThrottled = false
 		}
 		if state.Assertions == nil {
 			state.Assertions = make(map[string]domain.ProcessID)
@@ -241,23 +382,34 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 		if state.LegacyAssertionPID != nil {
 			identity, name, identityErr := c.adapter.ProcessIdentity(ctx, *state.LegacyAssertionPID)
 			if identityErr == nil && name == "caffeinate" {
-				if _, exists := state.Assertions["manual"]; !exists {
-					state.Assertions["manual"] = identity
+				if _, exists := state.Assertions["legacy"]; !exists {
+					state.Assertions["legacy"] = identity
 				}
 			} else {
 				state.RecoveryWarning = "A legacy assertion PID could not be confirmed as Awake's caffeinate process; Awake did not signal it."
 			}
 			state.LegacyAssertionPID = nil
 		}
-		if len(observed) > 0 {
+		if hasObserved {
 			state.LastObservedBundleIDs = append([]string(nil), observed[0].OpenBundleIDs...)
 			observation.OpenBundleIDs = append([]string(nil), observed[0].OpenBundleIDs...)
-			if observed[0].Processes != nil {
-				observation.Processes = append([]domain.Process(nil), observed[0].Processes...)
+			if observed[0].ThermalThrottled != nil {
+				if state.AutomationOwner != nil || !*observed[0].ThermalThrottled {
+					state.ThermalThrottled = *observed[0].ThermalThrottled
+				}
 			}
-			observation.LidClosed = observed[0].LidClosed
 		} else {
 			observation.OpenBundleIDs = append([]string(nil), state.LastObservedBundleIDs...)
+		}
+
+		// Lazy fallback if state changed concurrently between peek and lock acquisition
+		if hasSelective && !processesRead && state.AutomationOwner != nil && hasEnabledWorkProcessRule(state.Rules) {
+			procs, err := selective.ObserveProcesses(ctx)
+			if err != nil {
+				return fmt.Errorf("read activity state: %w", err)
+			}
+			observation.Processes = procs
+			processesRead = true
 		}
 
 		evaluationState := *state
@@ -265,17 +417,30 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 			evaluationState.Rules = nil
 		}
 		input := domain.EvaluationInput{
-			Now: now, Power: power,
-			LidClosed:     observation.LidClosed,
-			OpenBundleIDs: observation.OpenBundleIDs,
-			Processes:     observation.Processes,
+			Now:              now,
+			Power:            power,
+			LidClosed:        observation.LidClosed,
+			ThermalThrottled: state.ThermalThrottled,
+			OpenBundleIDs:    observation.OpenBundleIDs,
+			Processes:        observation.Processes,
 		}
 		if state.AutomationOwner != nil {
 			domain.RecordActivityMatches(state, input)
 			evaluationState.ActivityLastSeen = state.ActivityLastSeen
 		}
 		result = domain.Evaluate(evaluationState, input)
-		activeOnBatteryLidClosed := len(result.Requests) > 0 && !power.OnAC && power.BatteryKnown && input.LidClosed
+
+		// Lazy lid check if active requests appeared on battery and lid was not yet read
+		if hasSelective && !lidRead && domain.EffectiveClamshellTimeout(*state) > 0 && len(result.Requests) > 0 && !power.OnAC && power.BatteryKnown {
+			if lid, err := selective.ReadLidClosed(ctx); err == nil {
+				observation.LidClosed = lid
+				input.LidClosed = lid
+				result = domain.Evaluate(evaluationState, input)
+			}
+			lidRead = true
+		}
+
+		activeOnBatteryLidClosed := domain.EffectiveClamshellTimeout(*state) > 0 && len(result.Requests) > 0 && !power.OnAC && power.BatteryKnown && input.LidClosed
 		if activeOnBatteryLidClosed {
 			if state.ClamshellBatteryActiveSince.IsZero() {
 				state.ClamshellBatteryActiveSince = now
@@ -283,36 +448,50 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 		} else {
 			state.ClamshellBatteryActiveSince = time.Time{}
 		}
-		desired := make(map[string]domain.Lease, len(result.Requests))
+
+		// Consolidate assertions by unique owner PID (+ display flag) so manual + app/process rules
+		// owned by the same menu-bar app share a single caffeinate process.
+		keepDisplay := state.DisplayAwakeEnabled
+		desiredOwners := make(map[string]*domain.ProcessID)
 		if result.Effective {
 			for _, request := range result.Requests {
-				desired[request.ID] = request
+				owner := requestOwner(state, request.ID)
+				key := assertionKeyForOwner(owner, keepDisplay)
+				if _, exists := desiredOwners[key]; !exists {
+					desiredOwners[key] = owner
+				}
 			}
 		}
 
-		for id, assertion := range state.Assertions {
-			_, stillDesired := desired[id]
-			if stillDesired && c.adapter.ProcessAlive(assertion) {
+		for key, assertion := range state.Assertions {
+			_, stillDesired := desiredOwners[key]
+			alive := aliveCheck(assertion)
+			if stillDesired && alive {
 				continue
 			}
-			if c.adapter.ProcessAlive(assertion) {
+			if alive {
 				if err := c.adapter.StopAssertion(assertion); err != nil {
-					return fmt.Errorf("stop assertion for %s: %w", id, err)
+					return fmt.Errorf("stop assertion for %s: %w", key, err)
 				}
 			}
-			delete(state.Assertions, id)
+			delete(state.Assertions, key)
 		}
-		for id, request := range desired {
-			if assertion, ok := state.Assertions[id]; ok && c.adapter.ProcessAlive(assertion) {
+		for key, owner := range desiredOwners {
+			if assertion, ok := state.Assertions[key]; ok && aliveCheck(assertion) {
 				continue
 			}
-			owner := requestOwner(state, request.ID)
-			assertion, err := c.adapter.StartAssertion(ctx, id, owner)
-			if err != nil {
-				_ = save()
-				return fmt.Errorf("start assertion for %s: %w", id, err)
+			var assertion domain.ProcessID
+			var startErr error
+			if displayAdapter, ok := c.adapter.(DisplayAssertionAdapter); ok && keepDisplay {
+				assertion, startErr = displayAdapter.StartAssertionWithDisplay(ctx, key, owner, true)
+			} else {
+				assertion, startErr = c.adapter.StartAssertion(ctx, key, owner)
 			}
-			state.Assertions[id] = assertion
+			if startErr != nil {
+				_ = save()
+				return fmt.Errorf("start assertion for %s: %w", key, startErr)
+			}
+			state.Assertions[key] = assertion
 			started = append(started, assertion)
 		}
 		if err := save(); err != nil {
@@ -321,6 +500,15 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 		assertionsSaved = true
 		if err := c.reconcileLid(ctx, state, result, save); err != nil {
 			return err
+		}
+		nextEvent, nextReason := classifyTransition(result)
+		if nextEvent != state.LastTransitionEvent && !(state.LastTransitionEvent == "" && nextEvent == "inactive") {
+			state.LastTransitionEvent = nextEvent
+			_ = c.state.AppendHistory(store.HistoryEvent{
+				Timestamp: now.UTC(),
+				Event:     nextEvent,
+				Reason:    nextReason,
+			})
 		}
 		return nil
 	})
@@ -333,6 +521,91 @@ func (c *Coordinator) Tick(ctx context.Context, observed ...domain.Observation) 
 		return domain.Evaluation{}, err
 	}
 	return result, nil
+}
+
+func (c *Coordinator) buildAliveChecker(ctx context.Context, state *domain.State) func(domain.ProcessID) bool {
+	batch, ok := c.adapter.(BatchProcessChecker)
+	if !ok {
+		return c.adapter.ProcessAlive
+	}
+	ids := make([]domain.ProcessID, 0, 1+len(state.Leases)+len(state.Assertions))
+	if state.AutomationOwner != nil && state.AutomationOwner.PID > 0 {
+		ids = append(ids, *state.AutomationOwner)
+	}
+	for _, lease := range state.Leases {
+		if lease.Owner.PID > 0 {
+			ids = append(ids, lease.Owner)
+		}
+	}
+	for _, assertion := range state.Assertions {
+		if assertion.PID > 0 {
+			ids = append(ids, assertion)
+		}
+	}
+	if len(ids) == 0 {
+		return func(domain.ProcessID) bool { return false }
+	}
+	aliveByID := batch.ProcessesAlive(ctx, ids)
+	return func(id domain.ProcessID) bool {
+		if id.PID <= 0 {
+			return false
+		}
+		return aliveByID[id]
+	}
+}
+
+func assertionKeyForOwner(owner *domain.ProcessID, keepDisplay bool) string {
+	base := "shared"
+	if owner != nil && owner.PID > 0 {
+		base = fmt.Sprintf("owner:%d", owner.PID)
+	}
+	if keepDisplay {
+		return base + ":display"
+	}
+	return base
+}
+
+func hasEnabledWorkProcessRule(rules []domain.Rule) bool {
+	for _, rule := range rules {
+		if rule.Enabled && rule.Kind == domain.RuleWorkProcess {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnabledRules(rules []domain.Rule) bool {
+	for _, rule := range rules {
+		if rule.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyTransition(eval domain.Evaluation) (string, string) {
+	reasons := make([]string, 0, len(eval.Requests))
+	for _, req := range eval.Requests {
+		if req.Reason != "" {
+			reasons = append(reasons, req.Reason)
+		} else if req.ID != "" {
+			reasons = append(reasons, req.ID)
+		}
+	}
+	reasonText := strings.Join(reasons, ", ")
+	if eval.ThermalSuppressed {
+		return "paused_thermal", reasonText
+	}
+	if eval.BatterySuppressed {
+		return "paused_battery", reasonText
+	}
+	if eval.ClamshellTimedOut {
+		return "paused_clamshell", reasonText
+	}
+	if eval.Effective {
+		return "activated", reasonText
+	}
+	return "inactive", ""
 }
 
 func (c *Coordinator) reconcileLid(ctx context.Context, state *domain.State, evaluation domain.Evaluation, save func() error) error {

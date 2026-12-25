@@ -1,0 +1,1743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Awake — Interactive macOS App Simulator (PROTOTYPE)</title>
+  <style>
+    :root {
+      --desktop-bg: radial-gradient(circle at 20% 20%, #3b82f6 0%, #1d4ed8 32%, #1e1b4b 78%, #0f172a 100%);
+      --menubar-bg: rgba(255, 255, 255, 0.72);
+      --menubar-text: #0f172a;
+      --popover-bg: rgba(246, 247, 249, 0.92);
+      --window-bg: #f5f5f7;
+      --card-bg: rgba(15, 23, 42, 0.04);
+      --control-bg: #ffffff;
+      --border: rgba(15, 23, 42, 0.12);
+      --divider: rgba(15, 23, 42, 0.10);
+      --text: #111827;
+      --secondary: #6b7280;
+      --accent: #007aff;
+      --green: #34c759;
+      --orange: #ff9500;
+      --red: #ff3b30;
+      --shadow: 0 22px 50px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      --dock-bg: rgba(255, 255, 255, 0.88);
+    }
+    body.dark {
+      --desktop-bg: radial-gradient(circle at 20% 20%, #1e3a8a 0%, #0f172a 55%, #020617 100%);
+      --menubar-bg: rgba(28, 28, 30, 0.78);
+      --menubar-text: #f5f5f7;
+      --popover-bg: rgba(38, 38, 41, 0.94);
+      --window-bg: #262629;
+      --card-bg: rgba(255, 255, 255, 0.06);
+      --control-bg: #323236;
+      --border: rgba(255, 255, 255, 0.14);
+      --divider: rgba(255, 255, 255, 0.11);
+      --text: #f5f5f7;
+      --secondary: #a1a1aa;
+      --shadow: 0 24px 60px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      --dock-bg: rgba(32, 32, 36, 0.92);
+    }
+
+    * { box-sizing: border-box; user-select: none; }
+    input, textarea, pre, code { user-select: text; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", sans-serif;
+      background: var(--desktop-bg);
+      color: var(--text);
+      overflow-x: hidden;
+    }
+
+    /* macOS Menu Bar */
+    .menubar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 28px;
+      background: var(--menubar-bg);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      color: var(--menubar-text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      font-size: 13px;
+      font-weight: 500;
+      z-index: 500;
+      box-shadow: 0 1px 0 rgba(0,0,0,0.08);
+    }
+    .menubar-left, .menubar-right { display: flex; align-items: center; gap: 14px; }
+    .menubar-item { opacity: 0.9; font-size: 12.5px; }
+    .menubar-item.bold { font-weight: 700; }
+    .proto-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(0, 122, 255, 0.16);
+      color: var(--accent);
+      letter-spacing: 0.03em;
+    }
+    .awake-status-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 22px;
+      border-radius: 5px;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: var(--menubar-text);
+      padding: 0;
+      position: relative;
+    }
+    .awake-status-btn:hover, .awake-status-btn.open {
+      background: rgba(128, 128, 128, 0.25);
+    }
+    .status-batt {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Toast notification */
+    .toast {
+      position: fixed;
+      top: 38px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(17, 24, 39, 0.9);
+      color: #fff;
+      font-size: 12px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      z-index: 900;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+    }
+    .toast.show { opacity: 1; }
+
+    /* Popover */
+    .popover-anchor {
+      position: fixed;
+      top: 34px;
+      right: 92px;
+      z-index: 400;
+    }
+    .popover-arrow {
+      width: 14px;
+      height: 14px;
+      background: var(--popover-bg);
+      transform: rotate(45deg);
+      position: absolute;
+      top: -6px;
+      right: 48px;
+      border-left: 1px solid var(--border);
+      border-top: 1px solid var(--border);
+      z-index: 1;
+    }
+    .popover {
+      position: relative;
+      width: 340px;
+      background: var(--popover-bg);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      padding: 14px;
+      z-index: 2;
+      color: var(--text);
+    }
+    .popover.hidden { display: none; }
+    .pop-stack { display: flex; flex-direction: column; gap: 11px; }
+    .divider { height: 1px; background: var(--divider); margin: 1px 0; }
+
+    .pop-header { display: flex; align-items: center; gap: 11px; }
+    .status-circle {
+      width: 38px; height: 38px;
+      border-radius: 999px;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      font-size: 17px;
+    }
+    .status-circle.active { background: rgba(52, 199, 89, 0.18); color: var(--green); }
+    .status-circle.paused { background: rgba(255, 149, 0, 0.18); color: var(--orange); }
+    .status-circle.inactive { background: rgba(142, 142, 147, 0.16); color: var(--secondary); }
+    .pop-title-row { display: flex; align-items: center; gap: 6px; }
+    .pop-title { font-size: 14px; font-weight: 600; }
+    .pop-detail { font-size: 11.5px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; }
+    .state-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 9.5px; font-weight: 600;
+      padding: 2px 6px; border-radius: 999px;
+      background: var(--card-bg);
+    }
+    .dot { width: 6px; height: 6px; border-radius: 999px; display: inline-block; }
+    .dot.green { background: var(--green); }
+    .dot.orange { background: var(--orange); }
+    .dot.gray { background: var(--secondary); opacity: 0.5; }
+    .icon-btn {
+      margin-left: auto;
+      width: 26px; height: 26px;
+      border-radius: 999px;
+      border: none;
+      background: var(--card-bg);
+      color: var(--secondary);
+      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 13px;
+    }
+    .icon-btn:hover { color: var(--text); }
+
+    .banner {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 149, 0, 0.12);
+      font-size: 11.5px;
+    }
+    .banner-btn {
+      margin-left: auto;
+      border: 1px solid var(--border);
+      background: var(--control-bg);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .main-btn {
+      width: 100%;
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .main-btn.turn-on { background: var(--accent); color: #fff; }
+    .main-btn.turn-off {
+      background: #ffffff;
+      color: #111827;
+      border-color: rgba(0, 0, 0, 0.14);
+    }
+    .main-btn .kbd { margin-left: auto; font-size: 11.5px; opacity: 0.72; font-weight: 500; }
+
+    .sec-head {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11.5px; font-weight: 600; color: var(--secondary);
+    }
+    .dur-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+    .dur-btn {
+      border: none;
+      border-radius: 6px;
+      padding: 5px 0;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--card-bg);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .dur-btn.selected { background: var(--accent); color: #fff; font-weight: 600; }
+
+    .mini-pill-btn {
+      border: none;
+      border-radius: 999px;
+      padding: 3px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--card-bg);
+      color: var(--secondary);
+      cursor: pointer;
+    }
+    .mini-pill-btn.active { background: rgba(255, 149, 0, 0.16); color: var(--orange); }
+
+    .row-card {
+      display: flex; align-items: center; gap: 8px;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--card-bg);
+      margin-top: 5px;
+    }
+    .row-card-title { font-size: 12px; font-weight: 500; }
+    .row-card-sub { font-size: 10px; color: var(--secondary); display: flex; align-items: center; gap: 5px; }
+    .row-toggle {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .row-toggle-text { flex: 1; }
+    .row-toggle-title { font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 5px; }
+    .row-toggle-sub { font-size: 10px; color: var(--secondary); margin-top: 1px; }
+    .tag {
+      font-size: 9px; font-weight: 700;
+      padding: 1px 5px; border-radius: 999px;
+    }
+    .tag.green { background: rgba(52,199,89,0.15); color: var(--green); }
+    .tag.blue { background: rgba(0,122,255,0.15); color: var(--accent); }
+
+    /* macOS Switch */
+    .switch {
+      position: relative;
+      width: 34px; height: 19px;
+      border-radius: 999px;
+      background: rgba(120, 120, 128, 0.32);
+      border: none;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: background 0.15s;
+    }
+    .switch.on { background: var(--accent); }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px; left: 2px;
+      width: 15px; height: 15px;
+      border-radius: 999px;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+      transition: transform 0.15s;
+    }
+    .switch.on::after { transform: translateX(15px); }
+
+    .pop-footer {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--secondary);
+    }
+    .text-btn {
+      border: none; background: transparent; color: var(--secondary);
+      font-size: 12px; cursor: pointer; padding: 2px 4px;
+    }
+    .text-btn:hover { color: var(--text); }
+
+    /* Lid Prompt Modal Overlay inside Popover */
+    .lid-modal-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(0,0,0,0.34);
+      border-radius: 12px;
+      display: flex; align-items: center; justify-content: center;
+      padding: 14px;
+      z-index: 20;
+    }
+    .lid-modal {
+      background: var(--control-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 15px;
+      box-shadow: 0 14px 30px rgba(0,0,0,0.3);
+      width: 100%;
+    }
+    .lid-modal h3 { margin: 0 0 4px; font-size: 13.5px; }
+    .lid-modal p { margin: 0 0 10px; font-size: 11.5px; color: var(--secondary); line-height: 1.45; }
+    .modal-btn {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--card-bg);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .modal-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+    /* Settings Window */
+    .settings-window {
+      position: fixed;
+      top: 56px;
+      left: 32px;
+      width: 550px;
+      max-width: calc(100vw - 40px);
+      background: var(--window-bg);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      z-index: 300;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .settings-window.hidden { display: none; }
+    .win-titlebar {
+      height: 36px;
+      display: flex; align-items: center; justify-content: center;
+      position: relative;
+      border-bottom: 1px solid var(--divider);
+      font-size: 13px; font-weight: 600;
+    }
+    .traffic-lights {
+      position: absolute; left: 12px;
+      display: flex; gap: 7px;
+    }
+    .tl { width: 12px; height: 12px; border-radius: 999px; border: none; padding: 0; cursor: pointer; }
+    .tl.red { background: #ff5f57; }
+    .tl.yellow { background: #febc2e; }
+    .tl.green { background: #28c840; }
+    .win-tabs {
+      display: flex; gap: 8px;
+      padding: 9px 16px;
+      border-bottom: 1px solid var(--divider);
+    }
+    .win-tab {
+      border: none;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .win-tab.active {
+      background: rgba(0, 122, 255, 0.14);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .win-body {
+      padding: 16px 18px;
+      max-height: 410px;
+      overflow-y: auto;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .set-section-title { font-size: 13px; font-weight: 700; margin: 2px 0 -4px; }
+    .set-card {
+      background: var(--card-bg);
+      border-radius: 8px;
+      padding: 11px 12px;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .set-label { font-size: 12.5px; font-weight: 500; }
+    .set-sub { font-size: 11px; color: var(--secondary); margin-top: 2px; }
+    select, .txt-input {
+      background: var(--control-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    pre.pmset-box {
+      margin: 0;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(0,0,0,0.16);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+
+    /* Hardware + Terminal + Walkthrough Simulator Dock at bottom */
+    .sim-workspace {
+      position: fixed;
+      left: 20px; right: 20px; bottom: 16px;
+      max-width: 1160px;
+      margin: 0 auto;
+      background: var(--dock-bg);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 12px 16px;
+      z-index: 200;
+    }
+    .sim-top {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      margin-bottom: 10px;
+    }
+    .sim-tabs { display: flex; gap: 6px; }
+    .sim-tab {
+      border: 1px solid var(--border);
+      background: var(--control-bg);
+      color: var(--text);
+      font-size: 11.5px; font-weight: 600;
+      padding: 5px 10px; border-radius: 7px; cursor: pointer;
+    }
+    .sim-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .sim-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .sim-box {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+    .sim-box-title {
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.04em; color: var(--secondary); margin-bottom: 6px;
+    }
+    .sim-btns { display: flex; flex-wrap: wrap; gap: 5px; }
+    .sbtn {
+      border: 1px solid var(--border);
+      background: var(--control-bg);
+      color: var(--text);
+      font-size: 11px; font-weight: 500;
+      padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    }
+    .sbtn:hover { border-color: var(--accent); color: var(--accent); }
+    .sbtn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .sbtn.danger { border-color: rgba(255,59,48,0.45); color: var(--red); }
+    .slider-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11px; }
+    .slider-row input[type=range] { flex: 1; }
+    .term-out {
+      background: #0d1117;
+      color: #c9d1d9;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      height: 110px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin-top: 6px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <!-- macOS Menu Bar -->
+  <header class="menubar">
+    <div class="menubar-left">
+      <span class="menubar-item bold"></span>
+      <span class="menubar-item bold">Awake</span>
+      <span class="menubar-item">File</span>
+      <span class="menubar-item">Edit</span>
+      <span class="menubar-item">Window</span>
+      <span class="proto-pill">PROTOTYPE SIMULATOR • ZERO REAL OS CALLS</span>
+    </div>
+    <div class="menubar-right">
+      <span class="menubar-item" id="mb-lid-badge" title="Simulated MacBook Lid"></span>
+      <span class="menubar-item" id="mb-heat-badge" title="Simulated Thermal State"></span>
+      <button class="awake-status-btn open" id="awake-menubar-btn" title="Left-click: Popover • Right-click: Quick Toggle (⌥⌘A)">
+        <span id="awake-menubar-icon"></span>
+      </button>
+      <span class="status-batt" id="mb-battery"></span>
+      <span class="menubar-item mono" id="mb-clock"></span>
+    </div>
+  </header>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- Real-style Awake Popover -->
+  <div class="popover-anchor">
+    <div class="popover-arrow" id="popover-arrow"></div>
+    <div class="popover" id="awake-popover"></div>
+  </div>
+
+  <!-- Real-style Awake Settings Window -->
+  <div class="settings-window hidden" id="settings-window">
+    <div class="win-titlebar">
+      <div class="traffic-lights">
+        <button class="tl red" id="btn-close-settings" title="Close"></button>
+        <button class="tl yellow"></button>
+        <button class="tl green"></button>
+      </div>
+      <span>Awake Settings</span>
+    </div>
+    <div class="win-tabs" id="settings-tabs"></div>
+    <div class="win-body" id="settings-body"></div>
+  </div>
+
+  <!-- Bottom MacBook Hardware + Terminal + Walkthrough Simulator -->
+  <section class="sim-workspace">
+    <div class="sim-top">
+      <div class="sim-tabs">
+        <button class="sim-tab active" data-simtab="hardware">MacBook Hardware &amp; Apps</button>
+        <button class="sim-tab" data-simtab="terminal">Simulated CLI Terminal</button>
+        <button class="sim-tab" data-simtab="walkthroughs">Guided Edge-Case Scenarios</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span id="sim-last-change" style="font-size:11.5px;color:var(--secondary);max-width:440px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></span>
+        <button class="sbtn" id="btn-theme">Dark / Light</button>
+        <button class="sbtn danger" id="btn-sim-reset">Reset All</button>
+      </div>
+    </div>
+    <div id="sim-panel"></div>
+  </section>
+
+  <!-- =================================================================== -->
+  <!-- PURE PORTABLE LOGIC MODULE (No DOM, mirrors Go domain + coordinator) -->
+  <!-- =================================================================== -->
+  <script>
+    const AwakeSimulator = (() => {
+      const DEFAULTS = {
+        batteryGuardThreshold: 20,
+        clamshellTimeoutMinutes: 120,
+        smartCPUThreshold: 5.0,
+        smartDebounceSeconds: 60
+      };
+      const INSTALLED_APPS = [
+        { name: "Visual Studio Code", bundleID: "com.microsoft.VSCode", path: "/Applications/Visual Studio Code.app" },
+        { name: "Cursor", bundleID: "com.cursor.Cursor", path: "/Applications/Cursor.app" },
+        { name: "Xcode", bundleID: "com.apple.dt.Xcode", path: "/Applications/Xcode.app" },
+        { name: "Docker Desktop", bundleID: "com.docker.docker", path: "/Applications/Docker.app" },
+        { name: "Blender", bundleID: "org.blenderfoundation.blender", path: "/Applications/Blender.app" }
+      ];
+
+      function clone(v) { return JSON.parse(JSON.stringify(v)); }
+
+      function initialState() {
+        return {
+          nowSec: 12 * 3600, // 12:00:00
+          env: {
+            onAC: true,
+            batteryPercent: 85,
+            lidClosed: false,
+            thermalHot: false,
+            osSleepDisabled: false,
+            sudoersConfigured: true,
+            runningApps: {
+              "com.microsoft.VSCode": { open: true, cpu: 0.2 },
+              "com.cursor.Cursor": { open: false, cpu: 0.0 },
+              "com.apple.dt.Xcode": { open: false, cpu: 0.0 },
+              "com.docker.docker": { open: false, cpu: 0.0 },
+              "org.blenderfoundation.blender": { open: false, cpu: 0.0 }
+            },
+            runningProcesses: { node: 0.0, python3: 0.0, docker: 0.0 }
+          },
+          settings: {
+            batteryGuardEnabled: true,
+            batteryGuardThreshold: 20,
+            lidSupportEnabled: false,
+            displayAwakeEnabled: false,
+            automationsACOnly: false,
+            clamshellTimeoutMinutes: 120,
+            startAtLogin: true,
+            skipLidPromptOnTurnOn: false,
+            globalHotKeyEnabled: true
+          },
+          currentDurationSec: 3600,
+          manual: { active: false, expiresAtSec: null, lidSession: false },
+          holds: [],
+          rules: [
+            {
+              id: "app-vscode",
+              name: "Visual Studio Code",
+              kind: "work_process",
+              bundleID: "com.microsoft.VSCode",
+              appPath: "/Applications/Visual Studio Code.app",
+              processNames: [],
+              smartActive: true,
+              enabled: true,
+              lastSeenHotSec: null
+            }
+          ],
+          snoozeUntilSec: null,
+          clamshellActiveSinceSec: null,
+          journal: { sleepDisabledBaseline: null, sleepDisabledApplied: null, recoveryWarning: "" },
+          appCrashed: false,
+          lastEventName: "",
+          history: [],
+          terminalLog: [
+            "$ awake status",
+            "Status: Inactive (Normal macOS sleep behavior)",
+            "Tip: Try clicking the Menu Bar icon (left = Popover, right = Quick Toggle), or press ⌥⌘A / ⌘T."
+          ],
+          lastChange: "Ready — Click the Menu Bar icon or controls below to simulate Awake."
+        };
+      }
+
+      function evaluate(s) {
+        const snoozed = s.snoozeUntilSec !== null && s.nowSec < s.snoozeUntilSec;
+        const requests = [];
+
+        if (s.manual.active && (s.manual.expiresAtSec === null || s.nowSec < s.manual.expiresAtSec)) {
+          requests.push({
+            id: "manual", source: "manual", reason: "Manual On",
+            expiresAtSec: s.manual.expiresAtSec, lidSupport: s.manual.lidSession, owner: "app"
+          });
+        }
+
+        for (const h of s.holds) {
+          if (h.expiresAtSec === null || s.nowSec < h.expiresAtSec) {
+            requests.push({
+              id: h.id, source: "command", reason: h.reason,
+              expiresAtSec: h.expiresAtSec, lidSupport: false,
+              owner: h.id.startsWith("run:") ? h.id : "shared"
+            });
+          }
+        }
+
+        const ruleStates = {};
+        if (!s.appCrashed) {
+          for (const rule of s.rules) {
+            const appState = rule.bundleID ? s.env.runningApps[rule.bundleID] : null;
+            const appOpen = !!(appState && appState.open);
+            let active = false;
+
+            if (rule.enabled && !snoozed && !(s.settings.automationsACOnly && !s.env.onAC)) {
+              if (rule.kind === "app_open") {
+                active = appOpen;
+              } else if (rule.kind === "work_process") {
+                let found = false;
+                let totalCPU = 0;
+                if (rule.bundleID && appOpen) {
+                  found = true;
+                  totalCPU += appState.cpu;
+                }
+                for (const pname of (rule.processNames || [])) {
+                  if (s.env.runningProcesses[pname] !== undefined && s.env.runningProcesses[pname] > 0) {
+                    found = true;
+                    totalCPU += s.env.runningProcesses[pname];
+                  }
+                }
+                if (found) {
+                  const withinDebounce = rule.lastSeenHotSec !== null && (s.nowSec - rule.lastSeenHotSec) < DEFAULTS.smartDebounceSeconds;
+                  active = !rule.smartActive || totalCPU >= DEFAULTS.smartCPUThreshold || withinDebounce;
+                }
+              }
+            }
+            ruleStates[rule.id] = { active, appOpen };
+            if (active) {
+              requests.push({ id: "rule:" + rule.id, source: "activity", reason: rule.name, owner: "app" });
+            }
+          }
+        }
+
+        const batterySuppressed = s.settings.batteryGuardEnabled && !s.env.onAC && s.env.batteryPercent <= s.settings.batteryGuardThreshold && requests.length > 0;
+        const clamshellLimitSec = s.settings.clamshellTimeoutMinutes * 60;
+        const clamshellTimedOut = clamshellLimitSec > 0 && !s.env.onAC && s.env.lidClosed && requests.length > 0 && s.clamshellActiveSinceSec !== null && (s.nowSec - s.clamshellActiveSinceSec) >= clamshellLimitSec;
+        const thermalSuppressed = !s.appCrashed && s.env.thermalHot && requests.length > 0;
+        const effective = requests.length > 0 && !batterySuppressed && !clamshellTimedOut && !thermalSuppressed;
+
+        const owners = new Set();
+        if (effective) for (const r of requests) owners.add(r.owner);
+        const caffeinateCmds = Array.from(owners).map((o) => {
+          const flags = s.settings.displayAwakeEnabled ? "-i -d" : "-i";
+          return o === "shared" ? `/usr/bin/caffeinate ${flags}` : `/usr/bin/caffeinate ${flags} -w <${o}>`;
+        });
+
+        const isLidSessionActive = !s.settings.lidSupportEnabled && requests.some((r) => r.lidSupport);
+        const wantSleepDisabled = (s.settings.lidSupportEnabled || isLidSessionActive) && effective;
+        const recoveryPending = (s.journal.sleepDisabledBaseline !== null && !effective) || s.journal.recoveryWarning !== "";
+
+        let statusKind = "inactive";
+        let statusTitle = "Awake Inactive";
+        let statusDetail = "Normal sleep behavior";
+        if (thermalSuppressed) {
+          statusKind = "paused"; statusTitle = "Paused by Heat";
+          statusDetail = "Thermal Guard • High Mac temperature";
+        } else if (batterySuppressed) {
+          statusKind = "paused"; statusTitle = "Paused by Battery";
+          statusDetail = `Battery Guard • Below ${s.settings.batteryGuardThreshold}% on battery`;
+        } else if (clamshellTimedOut) {
+          statusKind = "paused"; statusTitle = "Paused (Backpack)";
+          statusDetail = `Backpack Clamshell • ${formatMinutes(s.settings.clamshellTimeoutMinutes)} battery limit reached`;
+        } else if (effective) {
+          statusKind = "active"; statusTitle = "Awake Active";
+          const manualReq = requests.find((r) => r.source === "manual");
+          if (manualReq && manualReq.expiresAtSec !== null) {
+            statusDetail = `Manual timer active • ${formatRemaining(manualReq.expiresAtSec - s.nowSec)} remaining`;
+          } else {
+            statusDetail = requests.map((r) => r.reason).join(", ");
+          }
+        } else if (snoozed) {
+          statusDetail = `Automations snoozed (${Math.ceil((s.snoozeUntilSec - s.nowSec) / 60)}m left)`;
+        }
+
+        return {
+          effective, batterySuppressed, clamshellTimedOut, thermalSuppressed, snoozed,
+          requests, ruleStates, caffeinateCmds, isLidSessionActive, wantSleepDisabled,
+          recoveryPending, statusKind, statusTitle, statusDetail
+        };
+      }
+
+      function reconcile(s) {
+        if (s.manual.active && s.manual.expiresAtSec !== null && s.nowSec >= s.manual.expiresAtSec) {
+          s.manual = { active: false, expiresAtSec: null, lidSession: false };
+        }
+        s.holds = s.holds.filter((h) => h.expiresAtSec === null || s.nowSec < h.expiresAtSec);
+        if (s.snoozeUntilSec !== null && s.nowSec >= s.snoozeUntilSec) s.snoozeUntilSec = null;
+
+        if (!s.appCrashed) {
+          for (const rule of s.rules) {
+            if (!rule.enabled || rule.kind !== "work_process") continue;
+            let totalCPU = 0;
+            if (rule.bundleID && s.env.runningApps[rule.bundleID]?.open) totalCPU += s.env.runningApps[rule.bundleID].cpu;
+            for (const pname of (rule.processNames || [])) totalCPU += (s.env.runningProcesses[pname] || 0);
+            if (!rule.smartActive || totalCPU >= DEFAULTS.smartCPUThreshold) {
+              if (totalCPU > 0 || (rule.bundleID && s.env.runningApps[rule.bundleID]?.open)) {
+                rule.lastSeenHotSec = s.nowSec;
+              }
+            }
+          }
+        }
+
+        const ev = evaluate(s);
+        if (s.settings.clamshellTimeoutMinutes > 0 && ev.requests.length > 0 && !s.env.onAC && s.env.lidClosed) {
+          if (s.clamshellActiveSinceSec === null) s.clamshellActiveSinceSec = s.nowSec;
+        } else {
+          s.clamshellActiveSinceSec = null;
+        }
+
+        if (!s.appCrashed) {
+          if (ev.wantSleepDisabled && s.env.sudoersConfigured) {
+            if (s.journal.sleepDisabledBaseline === null) s.journal.sleepDisabledBaseline = s.env.osSleepDisabled;
+            if (s.journal.sleepDisabledApplied === null && !s.journal.sleepDisabledBaseline) {
+              s.env.osSleepDisabled = true;
+              s.journal.sleepDisabledApplied = true;
+            }
+          } else if (s.journal.sleepDisabledBaseline !== null) {
+            if (s.journal.sleepDisabledApplied !== null && s.env.osSleepDisabled === s.journal.sleepDisabledApplied) {
+              s.env.osSleepDisabled = s.journal.sleepDisabledBaseline;
+            }
+            s.journal.sleepDisabledBaseline = null;
+            s.journal.sleepDisabledApplied = null;
+          }
+        }
+
+        const finalEv = evaluate(s);
+        const evName = finalEv.thermalSuppressed ? "paused_thermal"
+          : finalEv.batterySuppressed ? "paused_battery"
+          : finalEv.clamshellTimedOut ? "paused_clamshell"
+          : finalEv.effective ? "activated" : "inactive";
+        if (evName !== s.lastEventName && (s.lastEventName !== "" || evName !== "inactive")) {
+          s.lastEventName = evName;
+          s.history.unshift({ time: formatClock(s.nowSec), event: evName, reason: finalEv.statusDetail });
+          if (s.history.length > 15) s.history.length = 15;
+        }
+        return s;
+      }
+
+      function dispatch(prev, action) {
+        if (action.type === "RESET") return initialState();
+        const s = clone(prev);
+        switch (action.type) {
+          case "SELECT_DURATION":
+            s.currentDurationSec = action.seconds;
+            if (s.manual.active) {
+              s.manual.expiresAtSec = action.seconds > 0 ? s.nowSec + action.seconds : null;
+            }
+            s.lastChange = `Duration set to ${action.seconds > 0 ? formatRemaining(action.seconds) : "Indefinite"}`;
+            break;
+          case "MANUAL_ON":
+            s.manual = {
+              active: true,
+              expiresAtSec: (action.durationSec ?? s.currentDurationSec) > 0 ? s.nowSec + (action.durationSec ?? s.currentDurationSec) : null,
+              lidSession: !!action.lidSession
+            };
+            s.snoozeUntilSec = null;
+            s.lastChange = action.lidSession ? "Manual Awake On (with Closed-Lid for this session)" : "Manual Awake On";
+            break;
+          case "MANUAL_OFF":
+            s.manual = { active: false, expiresAtSec: null, lidSession: false };
+            s.snoozeUntilSec = null;
+            s.lastChange = "Manual Awake Off";
+            break;
+          case "ADD_HOLD": {
+            const id = "hold:" + (action.id || "claude-code");
+            s.holds = s.holds.filter((h) => h.id !== id);
+            s.holds.push({ id, reason: "Agent hold: " + (action.id || "claude-code"), expiresAtSec: s.nowSec + (action.ttlSec || 1800) });
+            s.lastChange = `CLI: awake hold ${action.id || "claude-code"} --ttl 30m`;
+            break;
+          }
+          case "RELEASE_HOLD": {
+            const target = action.id.startsWith("hold:") ? action.id : "hold:" + action.id;
+            s.holds = s.holds.filter((h) => h.id !== target);
+            s.lastChange = `Released ${target}`;
+            break;
+          }
+          case "TOGGLE_BATTERY_GUARD":
+            s.settings.batteryGuardEnabled = !s.settings.batteryGuardEnabled;
+            s.lastChange = `Battery Guard ${s.settings.batteryGuardEnabled ? "enabled" : "disabled"}`;
+            break;
+          case "SET_BATTERY_THRESHOLD":
+            s.settings.batteryGuardThreshold = action.value;
+            s.lastChange = `Battery Guard threshold → ${action.value}%`;
+            break;
+          case "TOGGLE_LID_SUPPORT": {
+            const on = !(s.settings.lidSupportEnabled || s.manual.lidSession);
+            s.settings.lidSupportEnabled = on;
+            if (!on) s.manual.lidSession = false;
+            s.lastChange = `Persistent Closed-Lid mode ${on ? "enabled" : "disabled"}`;
+            break;
+          }
+          case "TOGGLE_DISPLAY_AWAKE":
+            s.settings.displayAwakeEnabled = !s.settings.displayAwakeEnabled;
+            s.lastChange = `Keep Display Awake (-d) ${s.settings.displayAwakeEnabled ? "enabled" : "disabled"}`;
+            break;
+          case "TOGGLE_AC_ONLY":
+            s.settings.automationsACOnly = !s.settings.automationsACOnly;
+            s.lastChange = `AC-Only Automations ${s.settings.automationsACOnly ? "enabled" : "disabled"}`;
+            break;
+          case "SET_CLAMSHELL_TIMEOUT":
+            s.settings.clamshellTimeoutMinutes = action.minutes;
+            if (action.minutes === 0) s.clamshellActiveSinceSec = null;
+            s.lastChange = `Backpack Clamshell limit → ${formatMinutes(action.minutes)}`;
+            break;
+          case "TOGGLE_SNOOZE":
+            if (s.snoozeUntilSec !== null && s.nowSec < s.snoozeUntilSec) {
+              s.snoozeUntilSec = null;
+              s.lastChange = "Automations snooze cleared";
+            } else {
+              s.snoozeUntilSec = s.nowSec + 1800;
+              s.lastChange = "Automations snoozed for 30m (holds & manual unaffected)";
+            }
+            break;
+          case "TOGGLE_SETTING":
+            s.settings[action.key] = !s.settings[action.key];
+            s.lastChange = `${action.key} → ${s.settings[action.key]}`;
+            break;
+          case "ADD_APP_RULE": {
+            const id = "app-" + Math.random().toString(36).slice(2, 7);
+            s.rules.push({
+              id, name: action.name, kind: action.smartActive ? "work_process" : "app_open",
+              bundleID: action.bundleID, appPath: action.path, processNames: [],
+              smartActive: !!action.smartActive, enabled: true, lastSeenHotSec: null
+            });
+            s.lastChange = `Added rule: ${action.name} (${action.smartActive ? "Working >5%" : "App is open"})`;
+            break;
+          }
+          case "ADD_PROCESS_RULE": {
+            const id = "proc-" + Math.random().toString(36).slice(2, 7);
+            s.rules.push({
+              id, name: action.name || action.processName, kind: "work_process",
+              bundleID: "", appPath: "", processNames: [action.processName],
+              smartActive: true, enabled: true, lastSeenHotSec: null
+            });
+            s.lastChange = `Added process rule: ${action.processName}`;
+            break;
+          }
+          case "RULE_TOGGLE": {
+            const r = s.rules.find((x) => x.id === action.id);
+            if (r) { r.enabled = !r.enabled; s.lastChange = `${r.name} rule ${r.enabled ? "enabled" : "paused"}`; }
+            break;
+          }
+          case "RULE_MODE": {
+            const r = s.rules.find((x) => x.id === action.id);
+            if (r) {
+              r.kind = action.kind;
+              r.smartActive = action.kind === "work_process";
+              s.lastChange = `${r.name} mode → ${action.kind === "work_process" ? "Working >5%" : "App is open"}`;
+            }
+            break;
+          }
+          case "RULE_REMOVE":
+            s.rules = s.rules.filter((x) => x.id !== action.id);
+            s.lastChange = "Removed automation rule";
+            break;
+          case "ENV_TOGGLE_AC":
+            s.env.onAC = !s.env.onAC;
+            s.lastChange = s.env.onAC ? "Plugged into AC Power" : "Unplugged (Running on Battery)";
+            break;
+          case "ENV_BATTERY":
+            s.env.batteryPercent = action.percent;
+            s.lastChange = `Battery → ${action.percent}%`;
+            break;
+          case "ENV_TOGGLE_LID":
+            s.env.lidClosed = !s.env.lidClosed;
+            s.lastChange = s.env.lidClosed ? "MacBook Lid Closed" : "MacBook Lid Opened";
+            break;
+          case "ENV_TOGGLE_THERMAL":
+            s.env.thermalHot = !s.env.thermalHot;
+            s.lastChange = s.env.thermalHot ? "Mac Thermal State → .serious (Hot)" : "Mac Thermal State → .nominal";
+            break;
+          case "ENV_APP_TOGGLE": {
+            const app = s.env.runningApps[action.bundleID];
+            if (app) {
+              app.open = !app.open;
+              if (!app.open) app.cpu = 0;
+              s.lastChange = `${action.name} ${app.open ? "launched" : "quit"}`;
+            }
+            break;
+          }
+          case "ENV_APP_CPU": {
+            const app = s.env.runningApps[action.bundleID];
+            if (app) {
+              app.open = true;
+              app.cpu = action.cpu;
+              s.lastChange = `${action.name} helper CPU → ${action.cpu.toFixed(1)}%`;
+            }
+            break;
+          }
+          case "ADVANCE_TIME":
+            s.nowSec += action.seconds;
+            s.lastChange = `Simulated clock advanced +${formatRemaining(action.seconds)}`;
+            break;
+          case "SIMULATE_CRASH":
+            s.appCrashed = true;
+            s.manual = { active: false, expiresAtSec: null, lidSession: false };
+            s.lastChange = "Simulated kill -9 crash! pmset SleepDisabled left orphaned until reopen.";
+            return s;
+          case "REOPEN_APP":
+            s.appCrashed = false;
+            s.lastChange = "Reopened Awake.app → Auto-Recovery reconciled SleepDisabled";
+            break;
+          case "RECOVER":
+            if (s.journal.sleepDisabledBaseline !== null && s.journal.sleepDisabledApplied !== null) {
+              s.env.osSleepDisabled = s.journal.sleepDisabledBaseline;
+            }
+            s.journal = { sleepDisabledBaseline: null, sleepDisabledApplied: null, recoveryWarning: "" };
+            s.lastChange = "Recovered SleepDisabled baseline";
+            break;
+          case "TERM_LOG":
+            s.terminalLog.push(action.text);
+            if (s.terminalLog.length > 40) s.terminalLog = s.terminalLog.slice(-40);
+            return s;
+        }
+        return reconcile(s);
+      }
+
+      function formatClock(sec) {
+        const h = String(Math.floor(sec / 3600) % 24).padStart(2, "0");
+        const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+        const ss = String(sec % 60).padStart(2, "0");
+        return `${h}:${m}:${ss}`;
+      }
+      function formatMinutes(min) {
+        if (min <= 0) return "Unlimited";
+        return min % 60 === 0 ? `${min / 60}h` : `${min}m`;
+      }
+      function formatRemaining(sec) {
+        sec = Math.max(0, Math.floor(sec));
+        if (sec >= 3600) {
+          const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+          return m > 0 ? `${h}h ${m}m` : `${h}h`;
+        }
+        if (sec >= 60) {
+          const m = Math.floor(sec / 60), s = sec % 60;
+          return s > 0 ? `${m}m ${s}s` : `${m}m`;
+        }
+        return `${sec}s`;
+      }
+
+      return { INSTALLED_APPS, initialState, evaluate, dispatch, formatClock, formatMinutes, formatRemaining };
+    })();
+  </script>
+
+  <!-- =================================================================== -->
+  <!-- MACOS UI SHELL (Menu Bar, Popover, Settings, Hardware & CLI Dock)   -->
+  <!-- =================================================================== -->
+  <script>
+    let state = AwakeSimulator.initialState();
+    let popoverOpen = true;
+    let showingLidPrompt = false;
+    let lidPromptDontAsk = false;
+    let settingsOpen = false;
+    let settingsTab = "general";
+    let showAddRule = false;
+    let addRuleTab = "apps";
+    let addRuleSmart = true;
+    let addRuleSearch = "";
+    let customProcInput = "";
+    let simTab = "hardware";
+    let wtIdx = 0;
+    let wtDone = -1;
+    let toastTimer = null;
+
+    const ICONS = {
+      eye: `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5C6.5 5 2.1 8.4 1 12c1.1 3.6 5.5 7 11 7s9.9-3.4 11-7c-1.1-3.6-5.5-7-11-7zm0 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm0-6.2a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z"/></svg>`,
+      moon: `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12.3 3.1a9 9 0 1 0 8.6 11.7 7 7 0 0 1-8.6-11.7z"/></svg>`,
+      pause: `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.5 14h-2V8h2v8zm5 0h-2V8h2v8z"/></svg>`
+    };
+
+    const WALKTHROUGHS = [
+      {
+        title: "1. Lid-Closed + Display (-d)",
+        desc: "Turn On with Closed-Lid session → toggle Display Awake (-d) → Turn Off and watch pmset restore to 0.",
+        steps: [
+          { label: "Turn On (with Lid Closed)", action: { type: "MANUAL_ON", durationSec: 3600, lidSession: true } },
+          { label: "Enable Keep Display Awake (-d)", action: { type: "TOGGLE_DISPLAY_AWAKE" } },
+          { label: "Turn Off Awake", action: { type: "MANUAL_OFF" } }
+        ]
+      },
+      {
+        title: "2. Backpack 2h & Thermal",
+        desc: "Unplug + Close Lid → advance 2h+ → Backpack Guard pauses & restores pmset → plug AC → trigger High Heat → Cool down auto-resumes.",
+        steps: [
+          { label: "Manual On + Lid (4h)", action: { type: "MANUAL_ON", durationSec: 14400, lidSession: true } },
+          { label: "Unplug AC (Battery 85%)", action: { type: "ENV_TOGGLE_AC" } },
+          { label: "Close MacBook Lid", action: { type: "ENV_TOGGLE_LID" } },
+          { label: "Advance +2h 5m (Backpack pause!)", action: { type: "ADVANCE_TIME", seconds: 7500 } },
+          { label: "Plug AC (Resumes!)", action: { type: "ENV_TOGGLE_AC" } },
+          { label: "Trigger Thermal Hot (Pauses!)", action: { type: "ENV_TOGGLE_THERMAL" } },
+          { label: "Cool Down (Auto-Resumes!)", action: { type: "ENV_TOGGLE_THERMAL" } }
+        ]
+      },
+      {
+        title: "3. Smart Activity + 60s Debounce",
+        desc: "VS Code helper spikes >5% CPU → activates → drops to 0.2% → +30s stays awake (debounce) → +35s sleeps.",
+        steps: [
+          { label: "VS Code CPU → 12% (Active!)", action: { type: "ENV_APP_CPU", bundleID: "com.microsoft.VSCode", name: "VS Code", cpu: 12.0 } },
+          { label: "VS Code CPU → 0.2% (Waiting API)", action: { type: "ENV_APP_CPU", bundleID: "com.microsoft.VSCode", name: "VS Code", cpu: 0.2 } },
+          { label: "Advance +30s (Still Awake via 60s debounce)", action: { type: "ADVANCE_TIME", seconds: 30 } },
+          { label: "Advance +35s (65s idle → Sleeps!)", action: { type: "ADVANCE_TIME", seconds: 35 } }
+        ]
+      },
+      {
+        title: "4. Snooze vs Agent Hold",
+        desc: "App rule + awake hold claude-code → Snooze 30m pauses App rule while Agent Hold stays active!",
+        steps: [
+          { label: "Switch VS Code → App is open", action: { type: "RULE_MODE", id: "app-vscode", kind: "app_open" } },
+          { label: "Run: awake hold claude-code", action: { type: "ADD_HOLD", id: "claude-code", ttlSec: 1800 } },
+          { label: "Click Snooze 30m (Hold survives!)", action: { type: "TOGGLE_SNOOZE" } }
+        ]
+      },
+      {
+        title: "5. kill -9 Crash Recovery",
+        desc: "Enable Closed-Lid → kill -9 leaves SleepDisabled=1 orphaned → Reopen app auto-restores SleepDisabled=0!",
+        steps: [
+          { label: "Turn On + Lid Closed (SleepDisabled=1)", action: { type: "MANUAL_ON", durationSec: 3600, lidSession: true } },
+          { label: "Simulate kill -9 Crash", action: { type: "SIMULATE_CRASH" } },
+          { label: "Reopen Awake.app (Auto-Recover!)", action: { type: "REOPEN_APP" } }
+        ]
+      }
+    ];
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    function send(action) {
+      state = AwakeSimulator.dispatch(state, action);
+      render();
+    }
+
+    function triggerToggleAwake() {
+      if (state.manual.active) {
+        send({ type: "MANUAL_OFF" });
+        showToast("Awake Turned Off");
+        return;
+      }
+      if (!state.settings.lidSupportEnabled && !state.settings.skipLidPromptOnTurnOn) {
+        popoverOpen = true;
+        showingLidPrompt = true;
+        lidPromptDontAsk = false;
+        render();
+        return;
+      }
+      send({ type: "MANUAL_ON", lidSession: false });
+      showToast("Awake Turned On");
+    }
+
+    function render() {
+      const ev = AwakeSimulator.evaluate(state);
+      renderMenuBar(ev);
+      renderPopover(ev);
+      renderSettings(ev);
+      renderSimulatorDock(ev);
+    }
+
+    function renderMenuBar(ev) {
+      const iconEl = document.getElementById("awake-menubar-icon");
+      iconEl.innerHTML = ev.statusKind === "paused" ? ICONS.pause : (ev.statusKind === "active" ? ICONS.eye : ICONS.moon);
+      document.getElementById("awake-menubar-btn").classList.toggle("open", popoverOpen);
+      document.getElementById("mb-battery").textContent = `${state.env.onAC ? "⚡" : "🔋"} ${state.env.batteryPercent}%`;
+      document.getElementById("mb-clock").textContent = AwakeSimulator.formatClock(state.nowSec);
+      document.getElementById("mb-lid-badge").textContent = state.env.lidClosed ? "💻 Lid Closed" : "";
+      document.getElementById("mb-heat-badge").textContent = state.env.thermalHot ? "🔥 Hot" : "";
+      document.getElementById("sim-last-change").textContent = state.lastChange;
+    }
+
+    function renderPopover(ev) {
+      const pop = document.getElementById("awake-popover");
+      const arrow = document.getElementById("popover-arrow");
+      pop.classList.toggle("hidden", !popoverOpen);
+      arrow.style.display = popoverOpen ? "block" : "none";
+      if (!popoverOpen) return;
+
+      const isManualOn = state.manual.active;
+      const pillLabel = ev.statusKind === "paused" ? "Paused" : (ev.effective ? "Asserted" : "Idle");
+      const dotCls = ev.statusKind === "paused" ? "orange" : (ev.effective ? "green" : "gray");
+      const iconSym = ev.thermalSuppressed ? "🔥" : (ev.batterySuppressed ? "⏸" : (ev.clamshellTimedOut ? "💼" : (ev.effective ? "👁" : "🌙")));
+
+      const presets = [
+        { t: "∞", s: 0 }, { t: "30m", s: 1800 }, { t: "1h", s: 3600 },
+        { t: "2h", s: 7200 }, { t: "4h", s: 14400 }, { t: "8h", s: 28800 }
+      ];
+      const holds = ev.requests.filter((r) => r.source === "command");
+      const isLidOn = state.settings.lidSupportEnabled || ev.isLidSessionActive;
+
+      pop.innerHTML = `
+        <div class="pop-stack">
+          <div class="pop-header">
+            <div class="status-circle ${ev.statusKind}">${iconSym}</div>
+            <div style="min-width:0">
+              <div class="pop-title-row">
+                <span class="pop-title">${esc(ev.statusTitle)}</span>
+                <span class="state-pill"><span class="dot ${dotCls}"></span>${pillLabel}</span>
+              </div>
+              <div class="pop-detail">${esc(ev.statusDetail)}</div>
+            </div>
+            <button class="icon-btn" id="pop-gear" title="Open Settings (⌘,)">⚙</button>
+          </div>
+
+          ${ev.recoveryPending ? `
+            <div class="banner">
+              <span>↺</span>
+              <span>Previous SleepDisabled=1 needs recovery.</span>
+              <button class="banner-btn" id="pop-recover">Restore</button>
+            </div>
+          ` : ""}
+
+          <button class="main-btn ${isManualOn ? "turn-off" : "turn-on"}" id="pop-main-toggle">
+            <span>${isManualOn ? "🌙" : "👁"}</span>
+            <span>${isManualOn ? "Turn Off Awake" : "Turn On Awake"}</span>
+            <span class="kbd">⌘T</span>
+          </button>
+
+          <div>
+            <div class="sec-head">
+              <span>⏱ Duration</span>
+              <span style="color:${isManualOn ? "var(--accent)" : "var(--secondary)"}">
+                ${isManualOn && state.manual.expiresAtSec !== null
+                  ? AwakeSimulator.formatRemaining(state.manual.expiresAtSec - state.nowSec)
+                  : (state.currentDurationSec === 0 ? "Indefinite" : AwakeSimulator.formatRemaining(state.currentDurationSec))}
+              </span>
+            </div>
+            <div class="dur-row">
+              ${presets.map((p) => `<button class="dur-btn ${state.currentDurationSec === p.s ? "selected" : ""}" data-dur="${p.s}">${p.t}</button>`).join("")}
+            </div>
+          </div>
+
+          ${holds.length ? `
+            <div class="divider"></div>
+            <div>
+              <div class="sec-head"><span>⌘ Active Holds &amp; Commands</span><span>${holds.length}</span></div>
+              ${holds.map((h) => `
+                <div class="row-card">
+                  <span>📌</span>
+                  <div style="flex:1;min-width:0">
+                    <div class="row-card-title">${esc(h.reason)}</div>
+                    ${h.expiresAtSec ? `<div class="row-card-sub">Expires in ${AwakeSimulator.formatRemaining(h.expiresAtSec - state.nowSec)}</div>` : ""}
+                  </div>
+                  <button class="banner-btn" data-release="${esc(h.id)}">Release</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          <div class="divider"></div>
+
+          <div>
+            <div class="sec-head">
+              <span>✨ Automations (${state.rules.filter((r) => r.enabled).length}/${state.rules.length})</span>
+              <div style="display:flex;gap:5px;align-items:center">
+                ${state.rules.length ? `<button class="mini-pill-btn ${ev.snoozed ? "active" : ""}" id="pop-snooze">${ev.snoozed ? "Resume" : "Snooze 30m"}</button>` : ""}
+                <button class="mini-pill-btn" id="pop-add-rule">+</button>
+              </div>
+            </div>
+            ${state.rules.length ? state.rules.map((r) => {
+              const rs = ev.ruleStates[r.id] || { active: false, appOpen: false };
+              const rDot = !r.enabled ? "gray" : (rs.active ? "green" : (r.kind === "work_process" && rs.appOpen ? "orange" : "gray"));
+              return `
+                <div class="row-card">
+                  <span>${r.kind === "app_open" ? "📱" : "⚙️"}</span>
+                  <div style="flex:1;min-width:0">
+                    <div class="row-card-title">${esc(r.name)}</div>
+                    <div class="row-card-sub">
+                      <span>${r.kind === "app_open" ? "App is open" : "Working (CPU > 5%)"}</span>
+                      <span class="dot ${rDot}"></span>
+                    </div>
+                  </div>
+                  <button class="text-btn" data-rtoggle="${r.id}" title="${r.enabled ? "Pause" : "Enable"}">${r.enabled ? "⏸" : "▶"}</button>
+                </div>
+              `;
+            }).join("") : `<div class="row-card-sub" style="margin-top:6px">No automation rules configured yet.</div>`}
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row-toggle">
+            <span>🔋</span>
+            <div class="row-toggle-text">
+              <div class="row-toggle-title">Battery Guard</div>
+              <div class="row-toggle-sub">Pause sleep prevention below ${state.settings.batteryGuardThreshold}% on battery</div>
+            </div>
+            <button class="switch ${state.settings.batteryGuardEnabled ? "on" : ""}" id="pop-batt-sw"></button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row-toggle">
+            <span>💻</span>
+            <div class="row-toggle-text">
+              <div class="row-toggle-title">
+                Keep Running With Lid Closed
+                ${state.settings.lidSupportEnabled && ev.effective ? `<span class="tag green">Active</span>` : (ev.isLidSessionActive && ev.effective ? `<span class="tag blue">This Session</span>` : "")}
+              </div>
+              <div class="row-toggle-sub">Continue tasks when your MacBook lid is closed</div>
+            </div>
+            <button class="switch ${isLidOn ? "on" : ""}" id="pop-lid-sw"></button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row-toggle">
+            <span>🖥</span>
+            <div class="row-toggle-text">
+              <div class="row-toggle-title">Keep Display Awake</div>
+              <div class="row-toggle-sub">Prevent screen from dimming or turning off (-d)</div>
+            </div>
+            <button class="switch ${state.settings.displayAwakeEnabled ? "on" : ""}" id="pop-disp-sw"></button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="pop-footer">
+            <button class="text-btn" id="pop-open-settings">⚙ Settings…</button>
+            <button class="text-btn" id="pop-quit">⏻ Quit Awake</button>
+          </div>
+        </div>
+
+        ${showingLidPrompt ? `
+          <div class="lid-modal-backdrop">
+            <div class="lid-modal">
+              <h3>💻 Keep Running With Lid Closed?</h3>
+              <p>By default, Awake only keeps your Mac awake while the screen is open. You can also allow tasks to continue when you fold your MacBook lid (for this session only).</p>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--secondary);margin-bottom:10px;cursor:pointer;">
+                <input type="checkbox" id="lid-dont-ask" ${lidPromptDontAsk ? "checked" : ""} />
+                Don't ask again (can be re-enabled in Settings)
+              </label>
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <button class="modal-btn primary" id="lid-confirm-yes">Keep Running With Lid Closed</button>
+                <div style="display:flex;gap:6px;">
+                  <button class="modal-btn" id="lid-confirm-no">Screen Open Only</button>
+                  <button class="text-btn" id="lid-confirm-cancel" style="padding:0 10px">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ` : ""}
+      `;
+
+      // Bind popover events
+      pop.querySelector("#pop-gear").onclick = () => { settingsOpen = true; settingsTab = "general"; render(); };
+      pop.querySelector("#pop-open-settings").onclick = () => { settingsOpen = true; settingsTab = "general"; render(); };
+      pop.querySelector("#pop-quit").onclick = () => { popoverOpen = false; send({ type: "MANUAL_OFF" }); showToast("Awake Quit (Session Ended)"); };
+      pop.querySelector("#pop-main-toggle").onclick = triggerToggleAwake;
+      pop.querySelector("#pop-batt-sw").onclick = () => send({ type: "TOGGLE_BATTERY_GUARD" });
+      pop.querySelector("#pop-lid-sw").onclick = () => send({ type: "TOGGLE_LID_SUPPORT" });
+      pop.querySelector("#pop-disp-sw").onclick = () => send({ type: "TOGGLE_DISPLAY_AWAKE" });
+      if (pop.querySelector("#pop-recover")) pop.querySelector("#pop-recover").onclick = () => send({ type: "RECOVER" });
+      if (pop.querySelector("#pop-snooze")) pop.querySelector("#pop-snooze").onclick = () => send({ type: "TOGGLE_SNOOZE" });
+      pop.querySelector("#pop-add-rule").onclick = () => { settingsOpen = true; settingsTab = "automations"; showAddRule = true; render(); };
+      pop.querySelectorAll("[data-dur]").forEach((b) => { b.onclick = () => send({ type: "SELECT_DURATION", seconds: Number(b.dataset.dur) }); });
+      pop.querySelectorAll("[data-release]").forEach((b) => { b.onclick = () => send({ type: "RELEASE_HOLD", id: b.dataset.release }); });
+      pop.querySelectorAll("[data-rtoggle]").forEach((b) => { b.onclick = () => send({ type: "RULE_TOGGLE", id: b.dataset.rtoggle }); });
+
+      if (showingLidPrompt) {
+        pop.querySelector("#lid-dont-ask").onchange = (e) => { lidPromptDontAsk = e.target.checked; };
+        pop.querySelector("#lid-confirm-yes").onclick = () => {
+          showingLidPrompt = false;
+          if (lidPromptDontAsk) send({ type: "TOGGLE_SETTING", key: "skipLidPromptOnTurnOn" });
+          send({ type: "MANUAL_ON", lidSession: true });
+        };
+        pop.querySelector("#lid-confirm-no").onclick = () => {
+          showingLidPrompt = false;
+          if (lidPromptDontAsk) send({ type: "TOGGLE_SETTING", key: "skipLidPromptOnTurnOn" });
+          send({ type: "MANUAL_ON", lidSession: false });
+        };
+        pop.querySelector("#lid-confirm-cancel").onclick = () => { showingLidPrompt = false; render(); };
+      }
+    }
+
+    function renderSettings(ev) {
+      const win = document.getElementById("settings-window");
+      win.classList.toggle("hidden", !settingsOpen);
+      if (!settingsOpen) return;
+
+      const tabs = [
+        { id: "general", label: "⚙ General" },
+        { id: "automations", label: "✨ Automations" },
+        { id: "diagnostics", label: "🛡 System Test" },
+        { id: "about", label: "ⓘ About" }
+      ];
+      document.getElementById("settings-tabs").innerHTML = tabs.map((t) =>
+        `<button class="win-tab ${settingsTab === t.id ? "active" : ""}" data-stab="${t.id}">${t.label}</button>`
+      ).join("");
+      document.querySelectorAll("[data-stab]").forEach((b) => {
+        b.onclick = () => { settingsTab = b.dataset.stab; showAddRule = false; render(); };
+      });
+
+      const body = document.getElementById("settings-body");
+      if (settingsTab === "general") {
+        body.innerHTML = `
+          <div class="set-section-title">Power &amp; Startup</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div><div class="set-label">Battery Guard</div><div class="set-sub">Pause sleep prevention below ${state.settings.batteryGuardThreshold}% on battery</div></div>
+              <button class="switch ${state.settings.batteryGuardEnabled ? "on" : ""}" id="set-bg"></button>
+            </div>
+            ${state.settings.batteryGuardEnabled ? `
+              <div class="divider"></div>
+              <div class="set-row">
+                <div class="set-sub">Pause threshold</div>
+                <select id="set-bg-pct">${[10,15,20,25,30,40,50].map((v) => `<option value="${v}" ${state.settings.batteryGuardThreshold === v ? "selected" : ""}>${v}%</option>`).join("")}</select>
+              </div>
+            ` : ""}
+          </div>
+          <div class="set-card">
+            <div class="set-row">
+              <div><div class="set-label">Keep Display Awake (-d)</div><div class="set-sub">Prevent display from dimming or turning off while Awake is active</div></div>
+              <button class="switch ${state.settings.displayAwakeEnabled ? "on" : ""}" id="set-disp"></button>
+            </div>
+            <div class="divider"></div>
+            <div class="set-row">
+              <div><div class="set-label">Run Automations Only on AC Power</div><div class="set-sub">Pause app/process rules automatically when running on battery</div></div>
+              <button class="switch ${state.settings.automationsACOnly ? "on" : ""}" id="set-acon"></button>
+            </div>
+            <div class="divider"></div>
+            <div class="set-row">
+              <div><div class="set-label">Global Keyboard Shortcut (⌥⌘A)</div><div class="set-sub">Toggle Awake from any app without Accessibility permissions</div></div>
+              <button class="switch ${state.settings.globalHotKeyEnabled ? "on" : ""}" id="set-hk"></button>
+            </div>
+          </div>
+
+          <div class="set-section-title">Hardware &amp; Clamshell</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div><div class="set-label">Backpack Clamshell Limit (on Battery)</div><div class="set-sub">Maximum time to stay awake with lid closed on battery</div></div>
+              <select id="set-clam">
+                ${[[30,"30 minutes"],[60,"1 hour"],[120,"2 hours"],[240,"4 hours"],[480,"8 hours"],[0,"Unlimited (Off)"]].map(([m,l]) =>
+                  `<option value="${m}" ${state.settings.clamshellTimeoutMinutes === m ? "selected" : ""}>${l}</option>`
+                ).join("")}
+              </select>
+            </div>
+            ${state.settings.clamshellTimeoutMinutes === 0 ? `<div style="font-size:11px;color:var(--orange)">⚠ Unlimited on battery may cause heat or battery drain if left inside a bag.</div>` : ""}
+          </div>
+        `;
+        body.querySelector("#set-bg").onclick = () => send({ type: "TOGGLE_BATTERY_GUARD" });
+        if (body.querySelector("#set-bg-pct")) body.querySelector("#set-bg-pct").onchange = (e) => send({ type: "SET_BATTERY_THRESHOLD", value: Number(e.target.value) });
+        body.querySelector("#set-disp").onclick = () => send({ type: "TOGGLE_DISPLAY_AWAKE" });
+        body.querySelector("#set-acon").onclick = () => send({ type: "TOGGLE_AC_ONLY" });
+        body.querySelector("#set-hk").onclick = () => send({ type: "TOGGLE_SETTING", key: "globalHotKeyEnabled" });
+        body.querySelector("#set-clam").onchange = (e) => send({ type: "SET_CLAMSHELL_TIMEOUT", minutes: Number(e.target.value) });
+      } else if (settingsTab === "automations") {
+        body.innerHTML = showAddRule ? renderAddRuleForm() : `
+          <div class="set-row">
+            <div><div class="set-section-title" style="margin:0">Configured Automations</div><div class="set-sub">Switch any app between Smart CPU (&gt;5%) and App is open</div></div>
+            <button class="sbtn on" id="set-show-add">+ Add Rule</button>
+          </div>
+          ${state.rules.map((r) => `
+            <div class="set-card">
+              <div class="set-row">
+                <div>
+                  <div class="set-label">${esc(r.name)}</div>
+                  <div class="set-sub">${r.kind === "app_open" ? "App is open" : (r.processNames.length ? "Process: " + r.processNames.join(", ") : "Working >5% (Smart Activity)")}</div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center">
+                  ${r.bundleID ? `
+                    <select data-rmode="${r.id}">
+                      <option value="work_process" ${r.kind === "work_process" ? "selected" : ""}>Working &gt;5%</option>
+                      <option value="app_open" ${r.kind === "app_open" ? "selected" : ""}>App is open</option>
+                    </select>
+                  ` : ""}
+                  <button class="sbtn" data-stoggle="${r.id}">${r.enabled ? "Pause" : "Resume"}</button>
+                  <button class="sbtn danger" data-sdel="${r.id}">✕</button>
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        `;
+        if (!showAddRule) {
+          body.querySelector("#set-show-add").onclick = () => { showAddRule = true; render(); };
+          body.querySelectorAll("[data-rmode]").forEach((sel) => { sel.onchange = (e) => send({ type: "RULE_MODE", id: sel.dataset.rmode, kind: e.target.value }); });
+          body.querySelectorAll("[data-stoggle]").forEach((b) => { b.onclick = () => send({ type: "RULE_TOGGLE", id: b.dataset.stoggle }); });
+          body.querySelectorAll("[data-sdel]").forEach((b) => { b.onclick = () => send({ type: "RULE_REMOVE", id: b.dataset.sdel }); });
+        } else {
+          bindAddRuleEvents(body);
+        }
+      } else if (settingsTab === "diagnostics") {
+        const blockers = [
+          ...(ev.effective ? [{ proc: "caffeinate", type: state.settings.displayAwakeEnabled ? "PreventUserIdleDisplaySleep" : "PreventUserIdleSystemSleep", owner: "Awake", isAwake: true }] : []),
+          { proc: "WindowServer", type: "PreventUserIdleDisplaySleep", owner: "com.apple.WindowServer", isAwake: false }
+        ];
+        body.innerHTML = `
+          <div class="set-section-title">Sleep Lock Status</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div><div class="set-label">Standard Sleep Lock (<span class="mono">caffeinate</span>)</div><div class="set-sub">${ev.effective ? "Active — " + esc(ev.caffeinateCmds.join(" , ")) : "Idle — Normal macOS sleep"}</div></div>
+              <span class="tag ${ev.effective ? "green" : "blue"}">${ev.effective ? "Active" : "Idle"}</span>
+            </div>
+            <div class="divider"></div>
+            <div class="set-row">
+              <div><div class="set-label">Lid-Closed Lock (<span class="mono">pmset</span>)</div><div class="set-sub">SleepDisabled = ${state.env.osSleepDisabled ? "1 (Disabled)" : "0 (Normal)"}</div></div>
+              <span class="tag ${state.env.osSleepDisabled ? "green" : "blue"}">${state.env.osSleepDisabled ? "Active" : "Ready"}</span>
+            </div>
+          </div>
+          <div class="set-section-title">Active Sleep Blockers (Parsed Inspector)</div>
+          <div class="set-card">
+            ${blockers.map((b) => `
+              <div class="set-row">
+                <div><div class="set-label">${esc(b.proc)} ${b.isAwake ? '<span class="tag green">Awake</span>' : ""}</div><div class="set-sub mono">${esc(b.type)}</div></div>
+                <span class="set-sub">${esc(b.owner)}</span>
+              </div>
+            `).join("")}
+          </div>
+          <div class="set-section-title">Recent Activity History (${state.history.length})</div>
+          <div class="set-card">
+            ${state.history.length ? state.history.slice(0, 6).map((h) => `
+              <div class="set-row"><span class="mono" style="font-size:11px">${h.time} <strong>${esc(h.event)}</strong></span><span class="set-sub">${esc(h.reason)}</span></div>
+            `).join("") : `<div class="set-sub">No transitions recorded yet.</div>`}
+          </div>
+        `;
+      } else {
+        body.innerHTML = `
+          <div style="text-align:center;padding:12px 0">
+            <div style="font-size:40px">👁</div>
+            <div style="font-size:16px;font-weight:700;margin-top:4px">Awake</div>
+            <div class="set-sub">Version 1.2.0 • Native macOS 12+ (Simulated)</div>
+            <p class="set-sub" style="max-width:360px;margin:10px auto">Zero-friction sleep prevention for AI agents, long-running builds, and developer tasks. 100% local &amp; privacy-first.</p>
+          </div>
+          <div class="set-card">
+            <div class="set-label">CLI &amp; MCP Companion</div>
+            <pre class="pmset-box">awake run npm run build
+awake hold claude-code --ttl 2h
+awake hooks install claude-code
+awake mcp</pre>
+          </div>
+        `;
+      }
+    }
+
+    function renderAddRuleForm() {
+      const filtered = AwakeSimulator.INSTALLED_APPS.filter((a) =>
+        a.name.toLowerCase().includes(addRuleSearch.toLowerCase()) || a.bundleID.toLowerCase().includes(addRuleSearch.toLowerCase())
+      );
+      return `
+        <div class="set-row">
+          <div class="set-section-title" style="margin:0">Add Automation Rule</div>
+          <button class="sbtn" id="add-cancel">Back</button>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="sbtn ${addRuleTab === "apps" ? "on" : ""}" id="add-tab-apps">Installed Apps</button>
+          <button class="sbtn ${addRuleTab === "proc" ? "on" : ""}" id="add-tab-proc">Custom Process</button>
+        </div>
+        ${addRuleTab === "apps" ? `
+          <div class="set-card">
+            <div class="set-row">
+              <div><div class="set-label">Only when working (CPU &gt; 5%)</div><div class="set-sub">Tracks app + all helpers inside .app bundle</div></div>
+              <button class="switch ${addRuleSmart ? "on" : ""}" id="add-smart-sw"></button>
+            </div>
+          </div>
+          <input class="txt-input" id="add-search" placeholder="Search installed apps..." value="${esc(addRuleSearch)}" />
+          <div class="set-card">
+            ${filtered.map((a) => `
+              <div class="set-row">
+                <div><div class="set-label">${esc(a.name)}</div><div class="set-sub mono">${esc(a.bundleID)}</div></div>
+                <button class="sbtn on" data-pickapp="${esc(a.bundleID)}">+ Add</button>
+              </div>
+            `).join("")}
+          </div>
+        ` : `
+          <div class="set-card">
+            <div class="set-label">Exact Process Name</div>
+            <input class="txt-input" id="add-proc-input" placeholder="e.g. node, python3, docker" value="${esc(customProcInput)}" />
+            <div class="sim-btns">
+              ${["node","python3","docker"].map((p) => `<button class="sbtn" data-qproc="${p}">${p}</button>`).join("")}
+            </div>
+            <button class="sbtn on" id="add-proc-submit" style="align-self:flex-end">Add Process Rule</button>
+          </div>
+        `}
+      `;
+    }
+
+    function bindAddRuleEvents(body) {
+      body.querySelector("#add-cancel").onclick = () => { showAddRule = false; render(); };
+      body.querySelector("#add-tab-apps").onclick = () => { addRuleTab = "apps"; render(); };
+      body.querySelector("#add-tab-proc").onclick = () => { addRuleTab = "proc"; render(); };
+      if (addRuleTab === "apps") {
+        body.querySelector("#add-smart-sw").onclick = () => { addRuleSmart = !addRuleSmart; render(); };
+        body.querySelector("#add-search").oninput = (e) => { addRuleSearch = e.target.value; render(); body.querySelector("#add-search").focus(); };
+        body.querySelectorAll("[data-pickapp]").forEach((b) => {
+          b.onclick = () => {
+            const app = AwakeSimulator.INSTALLED_APPS.find((x) => x.bundleID === b.dataset.pickapp);
+            if (app) { send({ type: "ADD_APP_RULE", name: app.name, bundleID: app.bundleID, path: app.path, smartActive: addRuleSmart }); showAddRule = false; render(); }
+          };
+        });
+      } else {
+        body.querySelector("#add-proc-input").oninput = (e) => { customProcInput = e.target.value; };
+        body.querySelectorAll("[data-qproc]").forEach((b) => { b.onclick = () => { customProcInput = b.dataset.qproc; render(); }; });
+        body.querySelector("#add-proc-submit").onclick = () => {
+          if (customProcInput.trim()) {
+            send({ type: "ADD_PROCESS_RULE", processName: customProcInput.trim(), name: customProcInput.trim() });
+            customProcInput = ""; showAddRule = false; render();
+          }
+        };
+      }
+    }
+
+    function renderSimulatorDock(ev) {
+      document.querySelectorAll("[data-simtab]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.simtab === simTab);
+      });
+      const panel = document.getElementById("sim-panel");
+      if (simTab === "hardware") {
+        const vsc = state.env.runningApps["com.microsoft.VSCode"];
+        const cur = state.env.runningApps["com.cursor.Cursor"];
+        panel.innerHTML = `
+          <div class="sim-grid">
+            <div class="sim-box">
+              <div class="sim-box-title">Power &amp; Lid Hardware</div>
+              <div class="sim-btns">
+                <button class="sbtn ${state.env.onAC ? "on" : ""}" id="hw-ac">${state.env.onAC ? "⚡ AC Power" : "🔋 Battery"}</button>
+                <button class="sbtn ${state.env.lidClosed ? "on" : ""}" id="hw-lid">${state.env.lidClosed ? "💻 Lid Closed" : "💻 Lid Open"}</button>
+                <button class="sbtn ${state.env.thermalHot ? "danger" : ""}" id="hw-heat">${state.env.thermalHot ? "🔥 Hot (.serious)" : "🌡 Normal"}</button>
+              </div>
+              <div class="slider-row">
+                <span>Battery ${state.env.batteryPercent}%</span>
+                <input type="range" min="5" max="100" value="${state.env.batteryPercent}" id="hw-batt-slider" />
+              </div>
+            </div>
+            <div class="sim-box">
+              <div class="sim-box-title">Simulated Apps &amp; Helper CPU</div>
+              <div class="sim-btns">
+                <button class="sbtn ${vsc.open ? "on" : ""}" id="hw-vsc">VS Code: ${vsc.open ? "Open" : "Closed"}</button>
+                <button class="sbtn ${cur.open ? "on" : ""}" id="hw-cur">Cursor: ${cur.open ? "Open" : "Closed"}</button>
+              </div>
+              <div class="slider-row">
+                <span>VS Code CPU ${vsc.cpu.toFixed(1)}%</span>
+                <input type="range" min="0" max="40" step="0.5" value="${vsc.cpu}" id="hw-vsc-cpu" />
+              </div>
+            </div>
+            <div class="sim-box">
+              <div class="sim-box-title">Clock &amp; Crash Simulation</div>
+              <div class="sim-btns">
+                <button class="sbtn" id="hw-t30">+30s</button>
+                <button class="sbtn" id="hw-t65">+65s</button>
+                <button class="sbtn" id="hw-t1h">+1h</button>
+                <button class="sbtn danger" id="hw-crash">kill -9 Crash</button>
+                <button class="sbtn" id="hw-reopen">Reopen App</button>
+              </div>
+              <div style="margin-top:6px;font-size:11px;color:var(--secondary)">
+                OS: <span class="mono">SleepDisabled=${state.env.osSleepDisabled ? "1" : "0"}</span> •
+                <span class="mono">${ev.caffeinateCmds.length ? ev.caffeinateCmds[0] : "no caffeinate"}</span>
+              </div>
+            </div>
+          </div>
+        `;
+        panel.querySelector("#hw-ac").onclick = () => send({ type: "ENV_TOGGLE_AC" });
+        panel.querySelector("#hw-lid").onclick = () => send({ type: "ENV_TOGGLE_LID" });
+        panel.querySelector("#hw-heat").onclick = () => send({ type: "ENV_TOGGLE_THERMAL" });
+        panel.querySelector("#hw-batt-slider").oninput = (e) => send({ type: "ENV_BATTERY", percent: Number(e.target.value) });
+        panel.querySelector("#hw-vsc").onclick = () => send({ type: "ENV_APP_TOGGLE", bundleID: "com.microsoft.VSCode", name: "VS Code" });
+        panel.querySelector("#hw-cur").onclick = () => send({ type: "ENV_APP_TOGGLE", bundleID: "com.cursor.Cursor", name: "Cursor" });
+        panel.querySelector("#hw-vsc-cpu").oninput = (e) => send({ type: "ENV_APP_CPU", bundleID: "com.microsoft.VSCode", name: "VS Code", cpu: Number(e.target.value) });
+        panel.querySelector("#hw-t30").onclick = () => send({ type: "ADVANCE_TIME", seconds: 30 });
+        panel.querySelector("#hw-t65").onclick = () => send({ type: "ADVANCE_TIME", seconds: 65 });
+        panel.querySelector("#hw-t1h").onclick = () => send({ type: "ADVANCE_TIME", seconds: 3600 });
+        panel.querySelector("#hw-crash").onclick = () => send({ type: "SIMULATE_CRASH" });
+        panel.querySelector("#hw-reopen").onclick = () => send({ type: "REOPEN_APP" });
+      } else if (simTab === "terminal") {
+        panel.innerHTML = `
+          <div class="sim-btns">
+            <button class="sbtn" id="cli-hold">$ awake hold claude-code --ttl 30m</button>
+            <button class="sbtn" id="cli-rel">$ awake release claude-code</button>
+            <button class="sbtn" id="cli-doc">$ awake doctor</button>
+            <button class="sbtn" id="cli-hist">$ awake history</button>
+            <button class="sbtn" id="cli-mcp">$ awake mcp (tools/list)</button>
+          </div>
+          <div class="term-out" id="term-out">${esc(state.terminalLog.join("\n"))}</div>
+        `;
+        const term = panel.querySelector("#term-out");
+        term.scrollTop = term.scrollHeight;
+        panel.querySelector("#cli-hold").onclick = () => {
+          send({ type: "ADD_HOLD", id: "claude-code", ttlSec: 1800 });
+          send({ type: "TERM_LOG", text: '$ awake hold claude-code --ttl 30m\nHolding sleep prevention for "claude-code" (ttl 30m0s)' });
+        };
+        panel.querySelector("#cli-rel").onclick = () => {
+          send({ type: "RELEASE_HOLD", id: "claude-code" });
+          send({ type: "TERM_LOG", text: '$ awake release claude-code\nReleased sleep prevention for "claude-code"' });
+        };
+        panel.querySelector("#cli-doc").onclick = () => {
+          send({
+            type: "TERM_LOG",
+            text: `$ awake doctor\nAwake Doctor (darwin/arm64)\n  [✓] platform       darwin (/usr/bin/caffeinate) — lid: true, display: true\n  [✓] state          schema v1 — ${ev.requests.length} request(s), ${state.rules.length} rule(s), battery guard ${state.settings.batteryGuardEnabled} (${state.settings.batteryGuardThreshold}%)\n  [${ev.recoveryPending ? "!" : "✓"}] recovery       ${ev.recoveryPending ? "SleepDisabled=1 pending recovery" : "no pending recovery"}`
+          });
+        };
+        panel.querySelector("#cli-hist").onclick = () => {
+          const lines = state.history.length ? state.history.map((h) => `${h.time}  ${h.event.padEnd(16)} — ${h.reason}`).join("\n") : "No history recorded yet.";
+          send({ type: "TERM_LOG", text: `$ awake history\n${lines}` });
+        };
+        panel.querySelector("#cli-mcp").onclick = () => {
+          send({ type: "TERM_LOG", text: '$ awake mcp\n{"tools":["awake_hold","awake_release","awake_status"]} (stdio JSON-RPC 2.0 ready)' });
+        };
+      } else {
+        const wt = WALKTHROUGHS[wtIdx];
+        panel.innerHTML = `
+          <div class="sim-btns" style="margin-bottom:8px">
+            ${WALKTHROUGHS.map((w, i) => `<button class="sbtn ${i === wtIdx ? "on" : ""}" data-wt="${i}">${esc(w.title)}</button>`).join("")}
+          </div>
+          <div style="font-size:11.5px;color:var(--secondary);margin-bottom:8px">${esc(wt.desc)}</div>
+          <div class="sim-btns">
+            ${wt.steps.map((st, i) => `<button class="sbtn ${i <= wtDone ? "on" : ""}" data-wtstep="${i}">${i + 1}. ${esc(st.label)}</button>`).join("")}
+          </div>
+        `;
+        panel.querySelectorAll("[data-wt]").forEach((b) => {
+          b.onclick = () => { wtIdx = Number(b.dataset.wt); wtDone = -1; state = AwakeSimulator.initialState(); popoverOpen = true; render(); };
+        });
+        panel.querySelectorAll("[data-wtstep]").forEach((b) => {
+          b.onclick = () => {
+            const idx = Number(b.dataset.wtstep);
+            if (idx === 0 && wtDone >= 0) { state = AwakeSimulator.initialState(); wtDone = -1; }
+            send(WALKTHROUGHS[wtIdx].steps[idx].action);
+            wtDone = idx;
+            render();
+          };
+        });
+      }
+    }
+
+    function esc(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    // Menu bar icon: Left-click toggles Popover, Right-click quick-toggles Awake!
+    const mbBtn = document.getElementById("awake-menubar-btn");
+    mbBtn.addEventListener("click", () => { popoverOpen = !popoverOpen; render(); });
+    mbBtn.addEventListener("contextmenu", (e) => { e.preventDefault(); triggerToggleAwake(); });
+
+    document.getElementById("btn-close-settings").onclick = () => { settingsOpen = false; render(); };
+    document.getElementById("btn-theme").onclick = () => { document.body.classList.toggle("dark"); };
+    document.getElementById("btn-sim-reset").onclick = () => { wtDone = -1; showingLidPrompt = false; send({ type: "RESET" }); showToast("Simulator Reset"); };
+    document.querySelectorAll("[data-simtab]").forEach((b) => {
+      b.onclick = () => { simTab = b.dataset.simtab; render(); };
+    });
+
+    // Real macOS keyboard shortcuts: ⌥⌘A (Global Hotkey), ⌘T (Toggle), ⌘, (Settings)
+    document.addEventListener("keydown", (e) => {
+      if (e.metaKey && e.altKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        if (state.settings.globalHotKeyEnabled) {
+          showToast("Global Hotkey ⌥⌘A triggered");
+          triggerToggleAwake();
+        }
+      } else if (e.metaKey && !e.altKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        triggerToggleAwake();
+      } else if (e.metaKey && e.key === ",") {
+        e.preventDefault();
+        settingsOpen = true;
+        render();
+      } else if (e.key === "Escape") {
+        if (showingLidPrompt) { showingLidPrompt = false; render(); }
+        else if (popoverOpen) { popoverOpen = false; render(); }
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

@@ -2,7 +2,15 @@ package domain
 
 import "time"
 
-const CurrentSchemaVersion = 1
+const (
+	CurrentSchemaVersion           = 1
+	DefaultBatteryGuardThreshold   = 20
+	MinBatteryGuardThreshold       = 5
+	MaxBatteryGuardThreshold       = 80
+	DefaultClamshellTimeoutMinutes = 120
+	MinClamshellTimeoutMinutes     = 15
+	MaxClamshellTimeoutMinutes     = 1440
+)
 
 type Source string
 
@@ -42,6 +50,7 @@ type Rule struct {
 	Kind         RuleKind       `json:"kind"`
 	Enabled      bool           `json:"enabled"`
 	BundleID     string         `json:"bundle_id,omitempty"`
+	AppPath      string         `json:"app_path,omitempty"`
 	ProcessNames []string       `json:"process_names,omitempty"`
 	Weekdays     []time.Weekday `json:"weekdays,omitempty"`
 	StartMinute  int            `json:"start_minute,omitempty"`
@@ -54,7 +63,11 @@ type Rule struct {
 type State struct {
 	SchemaVersion               int                  `json:"schema_version"`
 	BatteryGuardEnabled         bool                 `json:"battery_guard_enabled"`
+	BatteryGuardThreshold       int                  `json:"battery_guard_threshold,omitempty"`
 	LidSupportEnabled           bool                 `json:"lid_support_enabled,omitempty"`
+	DisplayAwakeEnabled         bool                 `json:"display_awake_enabled,omitempty"`
+	AutomationsACOnly           bool                 `json:"automations_ac_only,omitempty"`
+	ClamshellTimeoutMinutes     *int                 `json:"clamshell_timeout_minutes,omitempty"`
 	SnoozeUntil                 time.Time            `json:"snooze_until,omitempty"`
 	Leases                      []Lease              `json:"leases,omitempty"`
 	Rules                       []Rule               `json:"rules,omitempty"`
@@ -68,6 +81,37 @@ type State struct {
 	SleepDisabledBaseline       *bool                `json:"sleep_disabled_baseline,omitempty"`
 	SleepDisabledApplied        *bool                `json:"sleep_disabled_applied,omitempty"`
 	ClamshellBatteryActiveSince time.Time            `json:"clamshell_battery_active_since,omitempty"`
+	ThermalThrottled            bool                 `json:"thermal_throttled,omitempty"`
+	LastTransitionEvent         string               `json:"last_transition_event,omitempty"`
+}
+
+// EffectiveBatteryGuardThreshold returns the configured Battery Guard threshold or the default (20%).
+func EffectiveBatteryGuardThreshold(state State) int {
+	if state.BatteryGuardThreshold >= MinBatteryGuardThreshold && state.BatteryGuardThreshold <= MaxBatteryGuardThreshold {
+		return state.BatteryGuardThreshold
+	}
+	return DefaultBatteryGuardThreshold
+}
+
+// EffectiveClamshellTimeoutMinutes returns the configured Clamshell battery timeout in minutes.
+// 0 means unlimited (disabled); nil defaults to 120 minutes (2 hours).
+func EffectiveClamshellTimeoutMinutes(state State) int {
+	if state.ClamshellTimeoutMinutes == nil {
+		return DefaultClamshellTimeoutMinutes
+	}
+	if *state.ClamshellTimeoutMinutes <= 0 {
+		return 0
+	}
+	return *state.ClamshellTimeoutMinutes
+}
+
+// EffectiveClamshellTimeout returns the Clamshell battery timeout duration (0 means unlimited).
+func EffectiveClamshellTimeout(state State) time.Duration {
+	minutes := EffectiveClamshellTimeoutMinutes(state)
+	if minutes <= 0 {
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
 }
 
 type PowerState struct {
@@ -78,27 +122,33 @@ type PowerState struct {
 
 type Process struct {
 	Name       string  `json:"name"`
+	Path       string  `json:"path,omitempty"`
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
 }
 
 type Observation struct {
-	OpenBundleIDs []string  `json:"open_bundle_ids,omitempty"`
-	Processes     []Process `json:"processes,omitempty"`
-	LidClosed     bool      `json:"lid_closed,omitempty"`
+	OpenBundleIDs    []string    `json:"open_bundle_ids,omitempty"`
+	Processes        []Process   `json:"processes,omitempty"`
+	LidClosed        bool        `json:"lid_closed,omitempty"`
+	LidKnown         bool        `json:"lid_known,omitempty"`
+	Power            *PowerState `json:"power,omitempty"`
+	ThermalThrottled *bool       `json:"thermal_throttled,omitempty"`
 }
 
 type EvaluationInput struct {
-	Now           time.Time
-	Power         PowerState
-	LidClosed     bool
-	OpenBundleIDs []string
-	Processes     []Process
+	Now              time.Time
+	Power            PowerState
+	LidClosed        bool
+	ThermalThrottled bool
+	OpenBundleIDs    []string
+	Processes        []Process
 }
 
 type Evaluation struct {
 	Effective         bool
 	BatterySuppressed bool
 	ClamshellTimedOut bool
+	ThermalSuppressed bool
 	Requests          []Lease
 }
 
@@ -123,28 +173,35 @@ func Evaluate(state State, input EvaluationInput) Evaluation {
 		if !rule.Enabled || rule.ID == "" || (snoozed && isAutomationRule(rule.Kind)) {
 			continue
 		}
+		if state.AutomationsACOnly && !input.Power.OnAC && isAutomationRule(rule.Kind) {
+			continue
+		}
 		matched := ruleMatches(rule, state, input)
 		if matched {
 			requests = append(requests, Lease{ID: "rule:" + rule.ID, Source: sourceForRule(rule.Kind), Reason: ruleDisplayName(rule)})
 		}
 	}
 
-	batteryLowOrUnknown := !input.Power.BatteryKnown || input.Power.BatteryPercent <= 20
+	batteryThreshold := EffectiveBatteryGuardThreshold(state)
+	batteryLowOrUnknown := !input.Power.BatteryKnown || input.Power.BatteryPercent <= batteryThreshold
 	batterySuppressed := state.BatteryGuardEnabled && !input.Power.OnAC && batteryLowOrUnknown && len(requests) > 0
 
-	// Backpack Clamshell Safety: Cap sleep prevention on battery with lid closed to max 2 hours
+	// Backpack Clamshell Safety: Cap sleep prevention on battery with lid closed (default 2 hours; 0 = unlimited)
 	clamshellTimedOut := false
-	if !input.Power.OnAC && input.Power.BatteryKnown && input.LidClosed && len(requests) > 0 {
-		if !state.ClamshellBatteryActiveSince.IsZero() && input.Now.Sub(state.ClamshellBatteryActiveSince) >= 2*time.Hour {
+	clamshellLimit := EffectiveClamshellTimeout(state)
+	if clamshellLimit > 0 && !input.Power.OnAC && input.Power.BatteryKnown && input.LidClosed && len(requests) > 0 {
+		if !state.ClamshellBatteryActiveSince.IsZero() && input.Now.Sub(state.ClamshellBatteryActiveSince) >= clamshellLimit {
 			clamshellTimedOut = true
 		}
 	}
 
-	effective := len(requests) > 0 && !batterySuppressed && !clamshellTimedOut
+	thermalSuppressed := input.ThermalThrottled && len(requests) > 0
+	effective := len(requests) > 0 && !batterySuppressed && !clamshellTimedOut && !thermalSuppressed
 	return Evaluation{
 		Effective:         effective,
 		BatterySuppressed: batterySuppressed,
 		ClamshellTimedOut: clamshellTimedOut,
+		ThermalSuppressed: thermalSuppressed,
 		Requests:          requests,
 	}
 }
@@ -164,17 +221,49 @@ func RecordActivityMatches(state *State, input EvaluationInput) {
 				state.ActivityLastSeen[rule.ID] = input.Now
 			}
 		case RuleWorkProcess:
-			for _, proc := range input.Processes {
-				if containsString(rule.ProcessNames, proc.Name) {
-					// If CPU is actively burning (>5%) or unmeasured (0.0 without smart mode), mark active
-					if !rule.SmartActive || proc.CPUPercent >= 5.0 {
-						state.ActivityLastSeen[rule.ID] = input.Now
-					}
-					break
+			if found, totalCPU := matchWorkProcess(rule, input.Processes); found {
+				if !rule.SmartActive || totalCPU >= 5.0 {
+					state.ActivityLastSeen[rule.ID] = input.Now
 				}
 			}
 		}
 	}
+}
+
+func matchWorkProcess(rule Rule, processes []Process) (bool, float64) {
+	found := false
+	totalCPU := 0.0
+	appPrefix := ""
+	if rule.AppPath != "" {
+		appPrefix = trimTrailingSlash(rule.AppPath)
+	}
+	for _, proc := range processes {
+		matched := false
+		if appPrefix != "" && proc.Path != "" {
+			if proc.Path == appPrefix || hasPathPrefix(proc.Path, appPrefix) {
+				matched = true
+			}
+		}
+		if !matched && len(rule.ProcessNames) > 0 && containsString(rule.ProcessNames, proc.Name) {
+			matched = true
+		}
+		if matched {
+			found = true
+			totalCPU += proc.CPUPercent
+		}
+	}
+	return found, totalCPU
+}
+
+func trimTrailingSlash(path string) string {
+	for len(path) > 1 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+func hasPathPrefix(path, prefix string) bool {
+	return len(path) > len(prefix) && path[:len(prefix)] == prefix && path[len(prefix)] == '/'
 }
 
 func isActivityRule(kind RuleKind) bool {
@@ -208,21 +297,15 @@ func ruleMatches(rule Rule, state State, input EvaluationInput) bool {
 	case RuleAppOpen:
 		return rule.BundleID != "" && containsString(input.OpenBundleIDs, rule.BundleID)
 	case RuleWorkProcess:
-		var foundProc *Process
-		for i, process := range input.Processes {
-			if containsString(rule.ProcessNames, process.Name) {
-				foundProc = &input.Processes[i]
-				break
-			}
-		}
+		found, totalCPU := matchWorkProcess(rule, input.Processes)
 		// If process is not running at all, stop immediately (0s delay per decisions.md)
-		if foundProc == nil {
+		if !found {
 			return false
 		}
 		// If Smart Activity is enabled:
 		if rule.SmartActive {
-			// CPU >= 5% is active
-			if foundProc.CPUPercent >= 5.0 {
+			// Aggregate CPU >= 5% across all matching processes is active
+			if totalCPU >= 5.0 {
 				return true
 			}
 			// CPU < 5%: check 60s sustained idle debounce window

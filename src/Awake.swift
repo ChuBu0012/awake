@@ -7,10 +7,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var timer: Timer?
+    private var currentRefreshInterval: TimeInterval = 0
     private let model = AwakePopoverModel()
     private var statusObservation: AnyCancellable?
+    private var thermalObservation: AnyCancellable?
+    private var hotKeyObservation: AnyCancellable?
+    private var globalHotKey: GlobalHotKeyManager?
     private var lastPopoverCloseTime: TimeInterval = 0
     private var globalEventMonitor: Any?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var powerObserver: PowerSourceObserver?
+    private var stateWatcher: StateDirectoryWatcher?
+    private var eventDebounceWorkItem: DispatchWorkItem?
+    private static var menuBarIconCache: [String: NSImage] = [:]
 
     // Windows
     private let settingsState = AwakeSettingsModel()
@@ -35,16 +44,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         configurePopover()
 
         statusObservation = model.$status.sink { [weak self] status in
-            self?.updateStatusItem(for: status)
+            guard let self else { return }
+            self.updateStatusItem(for: status)
+            self.rescheduleRefreshTimerIfNeeded()
+            if self.stateWatcher?.isWatching == false {
+                self.stateWatcher?.startIfAvailable()
+            }
+        }
+        thermalObservation = model.$isThermalThrottled.sink { [weak self] _ in
+            guard let self else { return }
+            self.updateStatusItem(for: self.model.status)
+        }
+        globalHotKey = GlobalHotKeyManager { [weak self] in
+            self?.toggleAwakeFromMenu()
+        }
+        hotKeyObservation = model.$globalHotKeyEnabled.sink { [weak self] enabled in
+            if enabled {
+                self?.globalHotKey?.register()
+            } else {
+                self?.globalHotKey?.unregister()
+            }
         }
         updateStatusItem(for: model.status)
 
+        configureEventObservers()
         model.refresh()
-        let refreshTimer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            self?.model.refresh()
-        }
-        RunLoop.main.add(refreshTimer, forMode: .common)
-        self.timer = refreshTimer
+        rescheduleRefreshTimerIfNeeded()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -54,11 +79,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        timer = nil
+        eventDebounceWorkItem?.cancel()
+        eventDebounceWorkItem = nil
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+        powerObserver = nil
+        stateWatcher?.stop()
+        stateWatcher = nil
+        globalHotKey?.unregister()
+        globalHotKey = nil
         stopEventMonitor()
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
         }
         model.endSession()
+    }
+
+    // MARK: - Event-Driven Observers & Adaptive Refresh Timer
+    private func configureEventObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+
+        let appChangeHandler: (Notification) -> Void = { [weak self] _ in
+            guard let self else { return }
+            // Skip waking the CLI when no automation rules exist.
+            if self.model.status == nil || self.model.status?.hasEnabledRules == true {
+                self.scheduleDebouncedRefresh(delay: 0.15)
+            }
+        }
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: appChangeHandler)
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: appChangeHandler)
+        )
+        workspaceObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleDebouncedRefresh(delay: 0.2)
+            }
+        )
+
+        powerObserver = PowerSourceObserver { [weak self] in
+            guard let self else { return }
+            let status = self.model.status
+            if status == nil || status?.active == true || status?.isPausedByGuard == true || status?.hasEnabledRules == true {
+                self.scheduleDebouncedRefresh(delay: 0.15)
+            }
+        }
+
+        stateWatcher = StateDirectoryWatcher { [weak self] in
+            guard let self else { return }
+            guard !self.model.isRecentSelfCLIActivity else { return }
+            self.model.refresh()
+        }
+    }
+
+    private func scheduleDebouncedRefresh(delay: TimeInterval) {
+        eventDebounceWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.model.refresh()
+        }
+        eventDebounceWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func rescheduleRefreshTimerIfNeeded() {
+        let desired = StatusUpdatePolicy.refreshInterval(
+            status: model.status,
+            isPopoverOpen: popover?.isShown == true
+        )
+        guard abs(desired - currentRefreshInterval) >= 0.5 || timer == nil else {
+            return
+        }
+        timer?.invalidate()
+        currentRefreshInterval = desired
+        let refreshTimer = Timer(timeInterval: desired, repeats: true) { [weak self] _ in
+            self?.model.refresh()
+        }
+        refreshTimer.tolerance = min(desired * 0.2, 10.0)
+        RunLoop.main.add(refreshTimer, forMode: .common)
+        self.timer = refreshTimer
     }
 
     // MARK: - Native macOS Edit & Window Menus for Accessory App
@@ -125,8 +227,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         NSApplication.shared.terminate(nil)
     }
 
-    // MARK: - Menu Bar Fixed-Canvas Icon Generator
+    // MARK: - Menu Bar Fixed-Canvas Icon Generator (Cached)
     static func makeMenuBarIcon(symbolName: String) -> NSImage {
+        if let cached = menuBarIconCache[symbolName] {
+            return cached
+        }
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         guard let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(config) else {
             let fallback = NSImage(size: NSSize(width: 18, height: 18))
@@ -146,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             return true
         }
         finalImage.isTemplate = true
+        menuBarIconCache[symbolName] = finalImage
         return finalImage
     }
 
@@ -212,27 +318,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     func popoverDidClose(_ notification: Notification) {
         lastPopoverCloseTime = ProcessInfo.processInfo.systemUptime
         stopEventMonitor()
+        rescheduleRefreshTimerIfNeeded()
     }
 
     private func updateStatusItem(for status: AwakeStatus?) {
         let active = status?.active == true
-        let suppressed = status?.batterySuppressed == true
+        let paused = status?.isPausedByGuard == true || model.isThermalThrottled
 
         let iconName: String
-        if suppressed {
+        let accessibilityLabel: String
+        if paused {
             iconName = "pause.circle.fill"
+            accessibilityLabel = "Awake paused"
         } else if active {
             iconName = "eye.fill"
+            accessibilityLabel = "Awake active"
         } else {
             iconName = "moon.zzz"
+            accessibilityLabel = "Awake inactive"
         }
 
         let image = AppDelegate.makeMenuBarIcon(symbolName: iconName)
-        statusItem.button?.image = image
-        statusItem.button?.setAccessibilityLabel(active ? "Awake active" : "Awake inactive")
+        if statusItem.button?.image !== image {
+            statusItem.button?.image = image
+        }
+        statusItem.button?.setAccessibilityLabel(accessibilityLabel)
     }
 
     @objc private func statusBarButtonClicked(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+            toggleAwakeFromMenu()
+            return
+        }
         togglePopover()
     }
 
@@ -265,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         startEventMonitor()
+        rescheduleRefreshTimerIfNeeded()
     }
 
     private func startEventMonitor() {
@@ -362,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             return
         }
         let appName = FileManager.default.displayName(atPath: url.path)
-        model.addAppRule(name: appName, bundleID: bundleID)
+        model.addAppRule(name: appName, bundleID: bundleID, appPath: url.path, smartActive: settingsState.newRuleSmartActive)
         if wasPopoverShown, let button = statusItem.button {
             showPopover(relativeTo: button)
         }

@@ -1,10 +1,10 @@
 # Awake Project Status
 
-Last updated: 2026-11-21
+Last updated: 2026-12-21
 
 ## Current stage
 
-**Stages 2–4 — Shared engine, macOS automation slice, and Get Started / Settings UI with DMG packaging (implemented).** The Go CLI owns private state, locking, lease arbitration, Battery Guard, recovery, and macOS sleep adapters. The menu-bar UI uses a SwiftUI view in a transient AppKit popover, connected to a 3-step Get Started onboarding wizard and comprehensive Settings window. Distributable `.dmg` creation is fully implemented and verified via `make dmg`.
+**v1.1.0+ — Native macOS 12+ Menu-Bar App & Shared Go Engine (performance & reliability hardened).** The Go CLI owns private state, file locking, lease arbitration, Battery Guard, Thermal Guard, Backpack Clamshell 2-hour battery limit, recovery, and macOS sleep adapters. The menu-bar UI uses a SwiftUI view in a transient AppKit popover paired with a modular Settings window (`General`, `Automations`, `System Test`, `About`), event-driven system observers (`NSWorkspace`, `IOKit` power/lid, state directory watcher), adaptive polling with timer coalescing, and single-roundtrip `--json` CLI invocations. Distributable `.dmg`/`.zip` packaging and GitHub Actions macOS CI are active.
 
 ## Development stages
 
@@ -14,7 +14,8 @@ Last updated: 2026-11-21
 | 1. Design readiness | **Prepared** | Cross-platform capabilities, arbitration, state ownership, recovery limits, toolchain constraint, and staged delivery are documented. |
 | 2. Shared engine foundation | **Implemented and runtime-verified on macOS 12.7.6** | Go CLI owns versioned private state, file locking, atomic writes, lease arbitration, battery/lid support, migration, and recovery. Go CLI status and `awake run /usr/bin/true` completed successfully on Apple Silicon macOS 12.7.6. A lock descriptor inheritance bug found during this check is fixed with close-on-exec and a regression test. |
 | 3. macOS automation slice | **Implemented; popover runtime launch verified** | SwiftUI popover delegates state and power changes through the observable model to the CLI; equivalent polls do not publish updates, and status/rule changes use restrained Reduce Motion-aware transitions. Activity rules support app-open and exact process names; weekly schedules, snooze, Battery Guard, and `awake run` share arbitration. The app launched on macOS 12.7.6 and wrote its owner PID and locally observed bundle IDs through the CLI. Manual click/dismissal and Light/Dark/Reduce Motion visual review remains. |
-| 4. Get Started and Settings | **Implemented** | 3-step progressive onboarding wizard with local AI/developer tool discovery, multi-select goals, review step, and optional administrator setup. Native Settings window with General, Automations, and About tabs. Distributable `.dmg` packaging via `make dmg`. |
+| 4. Settings & App Polish | **Implemented** | Modular Settings window (`General`, `Automations`, `System Test`, `About`), streamlined application picker with live search, per-session closed-lid prompt, non-destructive sudoers detection, and distributable `.dmg`/`.zip` packaging. |
+| 4b. Efficiency & Reliability Hardening | **Implemented** | Event-driven observers (`NSWorkspace`, `IOKit` power/lid, `state.json` directory watcher), adaptive timer with coalescing, single-roundtrip CLI `--json` responses, owner-grouped `caffeinate` assertions, batched `ps`/native `kern.boottime`, Go-engine Thermal Guard with auto-resume, multi-process CPU aggregation, and popover recovery banner. |
 | 5. Linux support | Pending | systemd-logind engine adapter, explicit capability reporting, validated sessions, and packages with disclosed tray dependencies. |
 | 6. Windows support | Pending | Idle prevention, safe recovery, opt-in AC/DC lid behavior, policy/error handling, and portable package. |
 | 7. Open Source and distribution readiness | Partly prepared | Privacy/security/uninstall docs, automated tests and CI, `.dmg`/`.zip`, platform packages, signing/notarization, then later Homebrew. Private vulnerability reporting is enabled; verify its report and notification path. |

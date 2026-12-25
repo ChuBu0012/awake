@@ -54,21 +54,48 @@ extension AwakeSettingsView {
                     .help("Re-check LaunchAgent and sudoers status")
                 }
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Battery Guard")
-                            .font(.body.weight(.medium))
-                        Text("Pause sleep prevention below 20% when running on battery power")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                let batteryThreshold = model.status?.effectiveBatteryGuardThreshold ?? 20
+                let batteryThresholdOptions = [10, 15, 20, 25, 30, 40, 50]
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Battery Guard")
+                                .font(.body.weight(.medium))
+                            Text("Pause sleep prevention below \(batteryThreshold)% when running on battery power")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { model.status?.batteryGuardEnabled == true },
+                            set: { _ in model.toggleBatteryGuard() }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .disabled(model.isBusy)
                     }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { model.status?.batteryGuardEnabled == true },
-                        set: { _ in model.toggleBatteryGuard() }
-                    ))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+
+                    if model.status?.batteryGuardEnabled == true {
+                        Divider()
+                        HStack {
+                            Text("Pause threshold")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { batteryThresholdOptions.contains(batteryThreshold) ? batteryThreshold : 20 },
+                                set: { model.setBatteryGuardThreshold($0) }
+                            )) {
+                                ForEach(batteryThresholdOptions, id: \.self) { pct in
+                                    Text("\(pct)%").tag(pct)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 90)
+                            .disabled(model.isBusy)
+                        }
+                    }
                 }
                 .padding(12)
                 .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
@@ -188,6 +215,53 @@ extension AwakeSettingsView {
                 .padding(12)
                 .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
 
+                let clamshellMinutes = model.status?.effectiveClamshellTimeoutMinutes ?? 120
+                let clamshellOptions: [(label: String, minutes: Int)] = [
+                    ("30 minutes", 30),
+                    ("1 hour", 60),
+                    ("2 hours", 120),
+                    ("4 hours", 240),
+                    ("8 hours", 480),
+                    ("Unlimited (Off)", 0)
+                ]
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Backpack Clamshell Limit (on Battery)")
+                                .font(.body.weight(.medium))
+                            Text("Maximum time to stay awake with lid closed on battery power")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { clamshellOptions.contains(where: { $0.minutes == clamshellMinutes }) ? clamshellMinutes : 120 },
+                            set: { model.setClamshellTimeoutMinutes($0) }
+                        )) {
+                            ForEach(clamshellOptions, id: \.minutes) { opt in
+                                Text(opt.label).tag(opt.minutes)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 135)
+                        .disabled(model.isBusy)
+                    }
+
+                    if clamshellMinutes == 0 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                            Text("Unlimited on battery may cause heat or battery drain if left inside a bag.")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Ask about lid-closed mode when turning on")
@@ -203,6 +277,62 @@ extension AwakeSettingsView {
                     ))
                     .toggleStyle(.switch)
                     .labelsHidden()
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep Display Awake")
+                            .font(.body.weight(.medium))
+                        Text("Prevent display from dimming or sleeping while Awake is active (caffeinate -d)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { model.status?.displayAwakeEnabled == true },
+                        set: { model.setDisplayAwake($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(model.isBusy)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Run Automations Only on AC Power")
+                            .font(.body.weight(.medium))
+                        Text("Pause app and process rules automatically when unplugged from power")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { model.status?.automationsACOnly == true },
+                        set: { model.setAutomationsACOnly($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(model.isBusy)
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Global Shortcut (⌥⌘A)")
+                            .font(.body.weight(.medium))
+                        Text("Toggle Awake from any app without opening the menu bar (no Accessibility permission required)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $model.globalHotKeyEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
                 }
                 .padding(12)
                 .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))

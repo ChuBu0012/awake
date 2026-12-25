@@ -184,14 +184,34 @@ final class AwakeSettingsModel: ObservableObject {
     @Published var sudoersConfigured: Bool = false
     @Published var isCheckingSudoers: Bool = false
     @Published var pmsetOutput: String = ""
+    @Published var sleepBlockers: [SleepBlocker] = []
+    @Published var historyEvents: [HistoryEntry] = []
     @Published var isTestingAssertion: Bool = false
     @Published var testResultSummary: String? = nil
 
+    struct SleepBlocker: Identifiable, Hashable {
+        let id: String
+        let pid: String
+        let processName: String
+        let assertionType: String
+        let reason: String
+        let isAwake: Bool
+    }
+
+    struct HistoryEntry: Decodable, Identifiable, Hashable {
+        let timestamp: Date
+        let event: String
+        let reason: String?
+
+        var id: String { "\(timestamp.timeIntervalSince1970)-\(event)-\(reason ?? "")" }
+    }
+
     // Add Rule Sheet State
     @Published var showingAddRuleSheet: Bool = false
-    @Published var addRuleType: Int = 0
-    @Published var newProcessName: String = ""
-    @Published var newProcessDisplayName: String = ""
+    @Published var addRuleTab: Int = 0
+    @Published var newRuleSmartActive: Bool = true
+    @Published var customProcessName: String = ""
+    @Published var customProcessDisplayName: String = ""
 
     // Installed Applications Scanner for Add Rule
     struct InstalledAppItem: Identifiable, Hashable {
@@ -238,200 +258,6 @@ final class AwakeSettingsModel: ObservableObject {
         }
     }
 
-    // Process Presets & Live Scanner
-    struct ProcessPreset: Identifiable {
-        let id: String
-        let name: String
-        let processName: String
-        let icon: String
-        let description: String
-        let bundleIDs: [String]
-        let cliBinaries: [String]
-    }
-
-    let processPresets: [ProcessPreset] = [
-        ProcessPreset(
-            id: "vscode",
-            name: "VS Code Agent / Task",
-            processName: "Code Helper",
-            icon: "chevron.left.forwardslash.chevron.right",
-            description: "Background tasks, builds, agent terminals",
-            bundleIDs: ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"],
-            cliBinaries: ["code"]
-        ),
-        ProcessPreset(
-            id: "docker",
-            name: "Docker & OrbStack",
-            processName: "docker",
-            icon: "shippingbox",
-            description: "Containers, local dev environments",
-            bundleIDs: ["com.docker.docker", "dev.kdrag0n.MacVirt"],
-            cliBinaries: ["docker", "orbctl"]
-        ),
-        ProcessPreset(
-            id: "node",
-            name: "Node.js Server",
-            processName: "node",
-            icon: "network",
-            description: "Vite, Next.js, Express servers",
-            bundleIDs: [],
-            cliBinaries: ["node", "npm", "pnpm", "yarn", "bun"]
-        ),
-        ProcessPreset(
-            id: "python",
-            name: "Python / Data Science",
-            processName: "python3",
-            icon: "terminal",
-            description: "Scripts, ML models, servers",
-            bundleIDs: ["org.python.python"],
-            cliBinaries: ["python3", "python"]
-        ),
-        ProcessPreset(
-            id: "xcode",
-            name: "Xcode / Swift Compiler",
-            processName: "swift-frontend",
-            icon: "hammer",
-            description: "Swift builds, compilation",
-            bundleIDs: ["com.apple.dt.Xcode"],
-            cliBinaries: ["swift", "xcodebuild"]
-        ),
-        ProcessPreset(
-            id: "cursor",
-            name: "Cursor Agent",
-            processName: "Cursor Helper",
-            icon: "cpu",
-            description: "Cursor background tasks",
-            bundleIDs: ["com.todesktop.230313mzl4w4u92", "com.cursor.Cursor"],
-            cliBinaries: ["cursor"]
-        ),
-        ProcessPreset(
-            id: "claude",
-            name: "Claude Desktop",
-            processName: "Claude Helper",
-            icon: "bubble.left.and.bubble.right",
-            description: "Claude background tasks",
-            bundleIDs: ["com.anthropic.claude-desktop"],
-            cliBinaries: []
-        ),
-        ProcessPreset(
-            id: "blender",
-            name: "Blender 3D Render",
-            processName: "blender",
-            icon: "cube",
-            description: "Rendering, simulation",
-            bundleIDs: ["org.blenderfoundation.blender"],
-            cliBinaries: ["blender"]
-        ),
-        ProcessPreset(
-            id: "terminal",
-            name: "Terminal / Shell",
-            processName: "Terminal",
-            icon: "terminal.fill",
-            description: "Active Terminal sessions",
-            bundleIDs: ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"],
-            cliBinaries: []
-        )
-    ]
-
-    static func isBinaryInstalled(_ binary: String) -> Bool {
-        let fm = FileManager.default
-        var searchPaths = [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin"
-        ]
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        searchPaths.append("\(home)/.cargo/bin")
-        searchPaths.append("\(home)/.orbstack/bin")
-        searchPaths.append("\(home)/.local/bin")
-        searchPaths.append("\(home)/.bun/bin")
-
-        let nvmBase = "\(home)/.nvm/versions/node"
-        if let subdirs = try? fm.contentsOfDirectory(atPath: nvmBase) {
-            for sub in subdirs {
-                searchPaths.append("\(nvmBase)/\(sub)/bin")
-            }
-        }
-        let pyBase = "/Library/Frameworks/Python.framework/Versions"
-        if let subdirs = try? fm.contentsOfDirectory(atPath: pyBase) {
-            for sub in subdirs {
-                searchPaths.append("\(pyBase)/\(sub)/bin")
-            }
-        }
-
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            searchPaths.append(contentsOf: pathEnv.components(separatedBy: ":"))
-        }
-
-        for dir in searchPaths {
-            let fullPath = "\(dir)/\(binary)"
-            if fm.isExecutableFile(atPath: fullPath) {
-                return true
-            }
-        }
-        return false
-    }
-
-    static func isPresetInstalled(_ preset: ProcessPreset) -> Bool {
-        for bid in preset.bundleIDs {
-            if NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) != nil {
-                return true
-            }
-        }
-        for bin in preset.cliBinaries {
-            if isBinaryInstalled(bin) {
-                return true
-            }
-        }
-        return false
-    }
-
-    var availablePresets: [ProcessPreset] {
-        processPresets.filter { Self.isPresetInstalled($0) }
-    }
-
-    @Published var runningProcesses: [String] = []
-    @Published var processSearchText: String = ""
-
-    var filteredRunningProcesses: [String] {
-        let query = processSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if query.isEmpty {
-            return runningProcesses
-        }
-        return runningProcesses.filter { $0.lowercased().contains(query) }
-    }
-
-    func scanRunningProcesses() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let process = Process()
-            let pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/bin/ps")
-            process.arguments = ["-u", NSUserName(), "-o", "comm="]
-            process.standardOutput = pipe
-            try? process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-
-            let output = String(data: data, encoding: .utf8) ?? ""
-            let rawNames = output.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .compactMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0).lastPathComponent }
-                .filter { name in
-                    !name.isEmpty &&
-                    !name.starts(with: "com.apple.") &&
-                    !["ps", "login", "zsh", "bash", "sh", "launchd", "which"].contains(name)
-                }
-
-            let unique = Array(Set(rawNames)).sorted()
-            DispatchQueue.main.async {
-                self?.runningProcesses = unique
-            }
-        }
-    }
-
     init() {
         let isConfigured = LoginItemManager.isEnabled
         self.startAtLogin = isConfigured || (UserDefaults.standard.object(forKey: "startAtLogin") as? Bool ?? false)
@@ -442,33 +268,7 @@ final class AwakeSettingsModel: ObservableObject {
         isCheckingSudoers = true
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let readProc = Process()
-            let pipe = Pipe()
-            readProc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            readProc.arguments = ["-g"]
-            readProc.standardOutput = pipe
-            readProc.standardError = pipe
-            try? readProc.run()
-            let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
-            readProc.waitUntilExit()
-
-            let output = String(data: outputData, encoding: .utf8) ?? ""
-            var baseline = "0"
-            for line in output.components(separatedBy: .newlines) {
-                let parts = line.split(whereSeparator: \.isWhitespace)
-                if parts.count >= 2 && parts[0] == "SleepDisabled" {
-                    baseline = String(parts[1])
-                    break
-                }
-            }
-
-            let sudoProc = Process()
-            sudoProc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            sudoProc.arguments = ["-n", "/usr/bin/pmset", "-a", "disablesleep", baseline]
-            try? sudoProc.run()
-            sudoProc.waitUntilExit()
-            let configured = (sudoProc.terminationStatus == 0)
-
+            let configured = SystemMonitor.checkSudoersConfigured()
             DispatchQueue.main.async {
                 self?.isCheckingSudoers = false
                 self?.sudoersConfigured = configured
@@ -491,6 +291,64 @@ final class AwakeSettingsModel: ObservableObject {
 
             DispatchQueue.main.async {
                 self?.pmsetOutput = text
+                self?.sleepBlockers = Self.parseSleepBlockers(from: text)
+            }
+        }
+    }
+
+    static func parseSleepBlockers(from pmsetOutput: String) -> [SleepBlocker] {
+        // Matches lines like: pid 412(caffeinate): [0x0000...] 00:01:23 PreventUserIdleSystemSleep named: "..."
+        let pattern = #"pid\s+(\d+)\(([^)]+)\):.*?\b(PreventUserIdleSystemSleep|PreventSystemSleep|PreventUserIdleDisplaySleep|NoIdleSleepAssertion|NoDisplaySleepAssertion)\b(?:\s+named:\s+"([^"]*)")?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var results: [SleepBlocker] = []
+        var seen = Set<String>()
+        for line in pmsetOutput.components(separatedBy: .newlines) {
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let pidRange = Range(match.range(at: 1), in: line),
+                  let procRange = Range(match.range(at: 2), in: line),
+                  let typeRange = Range(match.range(at: 3), in: line) else { continue }
+            let pid = String(line[pidRange])
+            let proc = String(line[procRange])
+            let assertionType = String(line[typeRange])
+            let reason: String
+            if match.range(at: 4).location != NSNotFound, let rRange = Range(match.range(at: 4), in: line) {
+                reason = String(line[rRange])
+            } else {
+                reason = ""
+            }
+            let key = "\(pid)-\(proc)-\(assertionType)-\(reason)"
+            if seen.insert(key).inserted {
+                results.append(SleepBlocker(
+                    id: key,
+                    pid: pid,
+                    processName: proc,
+                    assertionType: assertionType,
+                    reason: reason,
+                    isAwake: proc == "caffeinate" || reason.localizedCaseInsensitiveContains("awake")
+                ))
+            }
+        }
+        return results
+    }
+
+    func loadRecentHistory(model: AwakePopoverModel) {
+        model.fetchHistoryJSON(limit: 15) { [weak self] data in
+            guard let data else { return }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                let value = try container.decode(String.self)
+                let fractional = ISO8601DateFormatter()
+                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = fractional.date(from: value) { return date }
+                let standard = ISO8601DateFormatter()
+                standard.formatOptions = [.withInternetDateTime]
+                if let date = standard.date(from: value) { return date }
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date: \(value)")
+            }
+            if let entries = try? decoder.decode([HistoryEntry].self, from: data) {
+                self?.historyEvents = entries.reversed()
             }
         }
     }
@@ -517,6 +375,7 @@ final class AwakeSettingsModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.pmsetOutput = output
+                    self.sleepBlockers = Self.parseSleepBlockers(from: output)
                     let hasCaffeinate = output.contains("caffeinate")
                     let hasIdleSleep = output.contains("PreventUserIdleSystemSleep")
 

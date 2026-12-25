@@ -46,10 +46,18 @@ struct AwakePopoverView: View {
         model.status?.batterySuppressed == true
     }
 
+    private var isThermalSuppressed: Bool {
+        model.status?.isThermalSuppressed == true || model.isThermalThrottled
+    }
+
     var body: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 12) {
                 statusHeader
+
+                if model.status?.recoveryPending == true {
+                    recoveryBanner
+                }
 
                 if let error = model.errorMessage {
                     errorBanner(error)
@@ -58,6 +66,13 @@ struct AwakePopoverView: View {
                 mainActionButton
 
                 durationSection
+
+                if !activeCommandLeases.isEmpty {
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    activeHoldsSection
+                }
 
                 Divider()
                     .padding(.vertical, 2)
@@ -73,6 +88,11 @@ struct AwakePopoverView: View {
                     .padding(.vertical, 2)
 
                 lidSupportRow
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                displayAwakeRow
 
                 Divider()
                     .padding(.vertical, 2)
@@ -157,7 +177,7 @@ struct AwakePopoverView: View {
     }
 
     private var statusTitle: String {
-        if model.isThermalThrottled { return "Paused by Heat" }
+        if isThermalSuppressed { return "Paused by Heat" }
         guard let status = model.status else { return "Awake" }
         if status.batterySuppressed { return "Paused by Battery" }
         if status.clamshellTimedOut == true { return "Paused (Backpack)" }
@@ -166,15 +186,15 @@ struct AwakePopoverView: View {
     }
 
     private var statusDetail: String {
-        if model.isThermalThrottled {
+        if isThermalSuppressed {
             return "Thermal Guard • High Mac temperature"
         }
         guard let status = model.status else { return "Checking sleep assertions…" }
         if status.batterySuppressed {
-            return "Battery Guard • Below 20% on battery"
+            return "Battery Guard • Below \(status.effectiveBatteryGuardThreshold)% on battery"
         }
         if status.clamshellTimedOut == true {
-            return "Backpack Clamshell • 2h battery limit reached"
+            return "Backpack Clamshell • \(status.formattedClamshellTimeout) battery limit reached"
         }
         if let timeFormatted = model.timeRemainingFormatted, isManualOn {
             return "Manual timer active • \(timeFormatted) remaining"
@@ -183,7 +203,7 @@ struct AwakePopoverView: View {
     }
 
     private var statusBadgeBackground: Color {
-        if model.isThermalThrottled || isBatterySuppressed || model.status?.clamshellTimedOut == true {
+        if isThermalSuppressed || isBatterySuppressed || model.status?.clamshellTimedOut == true {
             return Color.orange.opacity(0.18)
         } else if isActive {
             return Color.green.opacity(0.18)
@@ -193,7 +213,7 @@ struct AwakePopoverView: View {
     }
 
     private var statusIconName: String {
-        if model.isThermalThrottled {
+        if isThermalSuppressed {
             return "thermometer.sun.fill"
         } else if isBatterySuppressed {
             return "pause.fill"
@@ -207,7 +227,7 @@ struct AwakePopoverView: View {
     }
 
     private var statusIconColor: Color {
-        if model.isThermalThrottled || isBatterySuppressed || model.status?.clamshellTimedOut == true {
+        if isThermalSuppressed || isBatterySuppressed || model.status?.clamshellTimedOut == true {
             return .orange
         } else if isActive {
             return .green
@@ -217,7 +237,7 @@ struct AwakePopoverView: View {
     }
 
     private var assertionStatusIndicator: some View {
-        let isPaused = model.isThermalThrottled || isBatterySuppressed || model.status?.clamshellTimedOut == true
+        let isPaused = isThermalSuppressed || isBatterySuppressed || model.status?.clamshellTimedOut == true
         let dotColor: Color = isPaused ? .orange : (isActive ? .green : .secondary.opacity(0.4))
         let textColor: Color = isPaused ? .orange : (isActive ? .green : .secondary)
         let labelText: String = isPaused ? "Paused" : (isActive ? "Asserted" : "Idle")
@@ -233,6 +253,33 @@ struct AwakePopoverView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(Color.primary.opacity(0.04), in: Capsule())
+    }
+
+    // MARK: - Recovery Banner
+    private var recoveryBanner: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "arrow.counterclockwise.circle.fill")
+                .font(.caption)
+                .foregroundColor(.orange)
+
+            Text(model.status?.recoveryWarning?.isEmpty == false
+                 ? model.status!.recoveryWarning!
+                 : "A previous system sleep setting needs recovery.")
+                .font(.caption)
+                .foregroundColor(.primary)
+                .lineLimit(2)
+
+            Spacer(minLength: 4)
+
+            Button("Restore") {
+                model.recover()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(model.isBusy)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - Error Banner
@@ -389,6 +436,65 @@ struct AwakePopoverView: View {
         }
     }
 
+    private var activeCommandLeases: [AwakeStatus.Lease] {
+        (model.status?.requests ?? []).filter { $0.source == "command" }
+    }
+
+    // MARK: - Active Holds & Commands
+    private var activeHoldsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Active Holds & Commands", systemImage: "terminal.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(activeCommandLeases.count)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+            }
+
+            VStack(spacing: 5) {
+                ForEach(activeCommandLeases, id: \.id) { lease in
+                    HStack(spacing: 8) {
+                        Image(systemName: lease.id.hasPrefix("hold:") ? "pin.fill" : "bolt.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 14)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(lease.reason.isEmpty ? lease.id : lease.reason)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                            if let expires = lease.expiresAt {
+                                let rem = max(0, Int(expires.timeIntervalSinceNow))
+                                Text("Expires in \(AwakeStatus.formatTimeoutMinutes(max(1, (rem + 59) / 60)))")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if lease.id.hasPrefix("hold:") {
+                            Button("Release") {
+                                model.releaseLease(lease.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(model.isBusy)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
     // MARK: - Automations
     private var automationsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -407,6 +513,30 @@ struct AwakePopoverView: View {
                 }
 
                 Spacer()
+
+                if let count = model.status?.rules.count, count > 0 {
+                    let snoozed = model.status?.isSnoozed == true
+                    Button {
+                        model.toggleSnooze()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: snoozed ? "play.fill" : "moon.zzz")
+                                .font(.system(size: 9))
+                            Text(snoozed ? "Resume" : "Snooze 30m")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundColor(snoozed ? .orange : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            (snoozed ? Color.orange.opacity(0.14) : Color.primary.opacity(0.04)),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isBusy)
+                    .help(snoozed ? "Resume automation rules now" : "Pause automation rules for 30 minutes")
+                }
 
                 Menu {
                     Button("Add Application Rule…", action: onAddApp)
@@ -511,49 +641,7 @@ struct AwakePopoverView: View {
     }
 
     private func isAppOpen(for rule: AwakeStatus.Rule) -> Bool {
-        if rule.appOpen == true { return true }
-        let running = NSWorkspace.shared.runningApplications
-        if let bID = rule.bundleID, running.contains(where: { $0.bundleIdentifier == bID }) {
-            return true
-        }
-        let lower = rule.name.lowercased()
-        if lower.contains("visual studio code") || lower.contains("code") {
-            return running.contains(where: { $0.bundleIdentifier == "com.microsoft.VSCode" || $0.bundleIdentifier == "com.microsoft.VSCodeInsiders" })
-        }
-        if lower.contains("cursor") {
-            return running.contains(where: { $0.bundleIdentifier == "com.todesktop.230313mzl4w4u92" })
-        }
-        if lower.contains("claude") {
-            return running.contains(where: { $0.bundleIdentifier == "com.anthropic.claude-desktop" })
-        }
-        if lower.contains("chatgpt") {
-            return running.contains(where: { $0.bundleIdentifier == "com.openai.chat" })
-        }
-        if lower.contains("antigravity") {
-            return running.contains(where: { $0.bundleIdentifier == "com.google.antigravity" })
-        }
-        if lower.contains("xcode") {
-            return running.contains(where: { $0.bundleIdentifier == "com.apple.dt.Xcode" })
-        }
-        if lower.contains("iterm") {
-            return running.contains(where: { $0.bundleIdentifier == "com.googlecode.iterm2" })
-        }
-        if lower.contains("terminal") {
-            return running.contains(where: { $0.bundleIdentifier == "com.apple.Terminal" })
-        }
-        if lower.contains("ghostty") {
-            return running.contains(where: { $0.bundleIdentifier == "com.mitchellh.ghostty" })
-        }
-        if lower.contains("warp") {
-            return running.contains(where: { $0.bundleIdentifier == "dev.warp.Warp-Stable" })
-        }
-        if lower.contains("docker") {
-            return running.contains(where: { $0.bundleIdentifier == "com.docker.docker" })
-        }
-        if lower.contains("orbstack") {
-            return running.contains(where: { $0.bundleIdentifier == "dev.kdrag0n.OrbStack" || $0.bundleIdentifier == "dev.kdrag0n.MacVirt" })
-        }
-        return false
+        SystemMonitor.isAppOpen(for: rule)
     }
 
     private func ruleStatusColor(_ rule: AwakeStatus.Rule, isActive: Bool, isAppOpen: Bool) -> Color {
@@ -592,20 +680,21 @@ struct AwakePopoverView: View {
     private func ruleIcon(_ kind: String) -> String {
         switch kind {
         case "app_open": return "app.badge.checkmark"
-        default: return "terminal"
+        default: return "cpu"
         }
     }
 
     private func ruleKindDescription(_ kind: String) -> String {
         switch kind {
         case "app_open": return "App is open"
-        default: return "Work process"
+        default: return "Working (CPU > 5%)"
         }
     }
 
     // MARK: - Battery Guard
     private var batteryGuardRow: some View {
-        HStack(spacing: 10) {
+        let threshold = model.status?.effectiveBatteryGuardThreshold ?? 20
+        return HStack(spacing: 10) {
             Image(systemName: "battery.25percent")
                 .font(.system(size: 14))
                 .foregroundColor(.secondary)
@@ -613,7 +702,7 @@ struct AwakePopoverView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Battery Guard")
                     .font(.system(size: 12, weight: .medium))
-                Text("Pause sleep prevention below 20% on battery")
+                Text("Pause sleep prevention below \(threshold)% on battery")
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)
             }
@@ -686,6 +775,34 @@ struct AwakePopoverView: View {
                 .controlSize(.small)
                 .help("Grant one-time permission to allow tasks to continue when folding your MacBook screen")
             }
+        }
+    }
+
+    // MARK: - Keep Display Awake Row
+    private var displayAwakeRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max")
+                .font(.system(size: 14))
+                .foregroundColor(.secondary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Keep Display Awake")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Prevent screen from dimming or turning off while active")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { model.status?.displayAwakeEnabled == true },
+                set: { model.setDisplayAwake($0) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(model.isBusy)
         }
     }
 

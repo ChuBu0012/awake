@@ -16,6 +16,7 @@ import (
 
 	"awake/internal/domain"
 	"awake/internal/engine"
+	"awake/internal/platform"
 )
 
 type IdentityProvider interface {
@@ -50,17 +51,22 @@ type ExitError struct{ Code int }
 func (e ExitError) Error() string { return fmt.Sprintf("command exited with status %d", e.Code) }
 
 type Status struct {
-	Active            bool           `json:"active"`
-	BatterySuppressed bool           `json:"battery_suppressed"`
-	ClamshellTimedOut bool           `json:"clamshell_timed_out,omitempty"`
-	BatteryGuard      bool           `json:"battery_guard_enabled"`
-	LidSupport        bool           `json:"lid_support_enabled"`
-	LidSessionActive  bool           `json:"lid_session_active,omitempty"`
-	SnoozedUntil      *time.Time     `json:"snoozed_until,omitempty"`
-	Requests          []domain.Lease `json:"requests"`
-	Rules             []domain.Rule  `json:"rules"`
-	RecoveryPending   bool           `json:"recovery_pending"`
-	RecoveryWarning   string         `json:"recovery_warning,omitempty"`
+	Active                  bool           `json:"active"`
+	BatterySuppressed       bool           `json:"battery_suppressed"`
+	ClamshellTimedOut       bool           `json:"clamshell_timed_out,omitempty"`
+	ThermalSuppressed       bool           `json:"thermal_suppressed,omitempty"`
+	BatteryGuard            bool           `json:"battery_guard_enabled"`
+	BatteryGuardThreshold   int            `json:"battery_guard_threshold"`
+	LidSupport              bool           `json:"lid_support_enabled"`
+	LidSessionActive        bool           `json:"lid_session_active,omitempty"`
+	DisplayAwake            bool           `json:"display_awake_enabled,omitempty"`
+	AutomationsACOnly       bool           `json:"automations_ac_only,omitempty"`
+	ClamshellTimeoutMinutes int            `json:"clamshell_timeout_minutes"`
+	SnoozedUntil            *time.Time     `json:"snoozed_until,omitempty"`
+	Requests                []domain.Lease `json:"requests"`
+	Rules                   []domain.Rule  `json:"rules"`
+	RecoveryPending         bool           `json:"recovery_pending"`
+	RecoveryWarning         string         `json:"recovery_warning,omitempty"`
 }
 
 func (c *CLI) Run(ctx context.Context, args []string) error {
@@ -81,18 +87,21 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 	case "tick":
 		return c.tick(ctx, args)
 	case "recover":
-		if len(args) != 0 {
-			return fmt.Errorf("usage: awake recover")
-		}
-		if err := c.coordinator.Recover(ctx); err != nil {
-			return err
-		}
-		_, err := c.coordinator.Tick(ctx)
-		return err
+		return c.recover(ctx, args)
 	case "hold":
 		return c.hold(ctx, args)
 	case "release":
 		return c.release(ctx, args)
+	case "snooze":
+		return c.snooze(ctx, args)
+	case "mcp":
+		return c.mcp(ctx, args)
+	case "hooks":
+		return c.hooks(ctx, args)
+	case "doctor":
+		return c.doctor(ctx, args)
+	case "history":
+		return c.history(ctx, args)
 	case "test", "verify":
 		return c.verify(ctx)
 	case "stop-automation":
@@ -131,6 +140,7 @@ func (c *CLI) on(ctx context.Context, args []string) error {
 	duration := time.Duration(0)
 	var owner *domain.ProcessID
 	lidSession := false
+	jsonOutput := false
 	if len(args) > 0 && !strings.HasPrefix(args[0], "--") {
 		parsed, err := ParseDuration(args[0])
 		if err != nil {
@@ -143,7 +153,7 @@ func (c *CLI) on(ctx context.Context, args []string) error {
 		switch args[i] {
 		case "--owner-pid":
 			if i+1 >= len(args) {
-				return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session]")
+				return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session] [--json]")
 			}
 			pid, err := parsePID(args[i+1])
 			if err != nil {
@@ -157,8 +167,10 @@ func (c *CLI) on(ctx context.Context, args []string) error {
 			i++
 		case "--lid-session":
 			lidSession = true
+		case "--json":
+			jsonOutput = true
 		default:
-			return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session]")
+			return fmt.Errorf("usage: awake on [duration] [--owner-pid PID] [--lid-session] [--json]")
 		}
 	}
 	if err := c.coordinator.ActivateManualWithLid(ctx, duration, owner, lidSession); err != nil {
@@ -168,13 +180,17 @@ func (c *CLI) on(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
 	c.printEvaluation(result)
 	return nil
 }
 
 func (c *CLI) off(ctx context.Context, args []string) error {
-	if len(args) != 0 {
-		return fmt.Errorf("usage: awake off")
+	jsonOutput := len(args) == 1 && args[0] == "--json"
+	if len(args) != 0 && !jsonOutput {
+		return fmt.Errorf("usage: awake off [--json]")
 	}
 	if err := c.coordinator.Off(ctx); err != nil {
 		return err
@@ -183,8 +199,39 @@ func (c *CLI) off(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
 	c.printEvaluation(result)
 	return nil
+}
+
+func (c *CLI) recover(ctx context.Context, args []string) error {
+	jsonOutput := len(args) == 1 && args[0] == "--json"
+	if len(args) != 0 && !jsonOutput {
+		return fmt.Errorf("usage: awake recover [--json]")
+	}
+	if err := c.coordinator.Recover(ctx); err != nil {
+		return err
+	}
+	result, err := c.coordinator.Tick(ctx)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
+	return nil
+}
+
+func (c *CLI) writeStatusJSON(result domain.Evaluation) error {
+	state, err := c.coordinator.Read()
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(c.stdout)
+	encoder.SetEscapeHTML(true)
+	return encoder.Encode(statusFrom(state, result))
 }
 
 func (c *CLI) status(ctx context.Context, args []string) error {
@@ -251,6 +298,12 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 func (c *CLI) tick(ctx context.Context, args []string) error {
 	var ownerPID int
 	var bundleIDs []string
+	var onAC *bool
+	var batteryPercent *int
+	var lidClosed *bool
+	var thermalThrottled *bool
+	jsonOutput := false
+
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--automation-owner-pid":
@@ -269,47 +322,193 @@ func (c *CLI) tick(ctx context.Context, args []string) error {
 			}
 			bundleIDs = append(bundleIDs, args[i+1])
 			i++
+		case "--on-ac":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--on-ac requires true or false")
+			}
+			v, err := parseBoolFlag(args[i+1])
+			if err != nil {
+				return fmt.Errorf("invalid --on-ac value: %w", err)
+			}
+			onAC = &v
+			i++
+		case "--battery-percent":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--battery-percent requires an integer 0-100")
+			}
+			pct, err := strconv.Atoi(args[i+1])
+			if err != nil || pct < 0 || pct > 100 {
+				return fmt.Errorf("--battery-percent must be between 0 and 100")
+			}
+			batteryPercent = &pct
+			i++
+		case "--lid-closed":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--lid-closed requires true or false")
+			}
+			v, err := parseBoolFlag(args[i+1])
+			if err != nil {
+				return fmt.Errorf("invalid --lid-closed value: %w", err)
+			}
+			lidClosed = &v
+			i++
+		case "--thermal-throttled":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--thermal-throttled requires true or false")
+			}
+			v, err := parseBoolFlag(args[i+1])
+			if err != nil {
+				return fmt.Errorf("invalid --thermal-throttled value: %w", err)
+			}
+			thermalThrottled = &v
+			i++
+		case "--json":
+			jsonOutput = true
 		default:
 			return fmt.Errorf("unknown tick option %q", args[i])
 		}
 	}
+
 	if ownerPID > 0 {
-		owner, _, err := c.identity.ProcessIdentity(ctx, ownerPID)
-		if err != nil {
-			return fmt.Errorf("resolve automation owner: %w", err)
+		// Avoid redundant ProcessIdentity + state write when the same owner PID is already registered.
+		existing, readErr := c.coordinator.Read()
+		if readErr != nil || existing.AutomationOwner == nil || existing.AutomationOwner.PID != ownerPID {
+			owner, _, err := c.identity.ProcessIdentity(ctx, ownerPID)
+			if err != nil {
+				return fmt.Errorf("resolve automation owner: %w", err)
+			}
+			if err := c.coordinator.SetAutomationOwner(ctx, owner); err != nil {
+				return err
+			}
 		}
-		if err := c.coordinator.SetAutomationOwner(ctx, owner); err != nil {
-			return err
+	} else {
+		existing, readErr := c.coordinator.Read()
+		if readErr != nil || existing.AutomationOwner != nil {
+			if err := c.coordinator.StopAutomation(ctx); err != nil {
+				return err
+			}
 		}
-	} else if err := c.coordinator.StopAutomation(ctx); err != nil {
+	}
+
+	obs := domain.Observation{
+		OpenBundleIDs:    bundleIDs,
+		ThermalThrottled: thermalThrottled,
+	}
+	if onAC != nil {
+		power := &domain.PowerState{OnAC: *onAC}
+		if batteryPercent != nil {
+			power.BatteryPercent = *batteryPercent
+			power.BatteryKnown = true
+		}
+		obs.Power = power
+	}
+	if lidClosed != nil {
+		obs.LidClosed = *lidClosed
+		obs.LidKnown = true
+	}
+
+	result, err := c.coordinator.Tick(ctx, obs)
+	if err != nil {
 		return err
 	}
-	_, err := c.coordinator.Tick(ctx, domain.Observation{OpenBundleIDs: bundleIDs})
-	return err
+	// Edge-case guard: if ownerPID was recycled across a reboot, Tick cleared the stale
+	// AutomationOwner; re-register the live owner identity and re-tick once.
+	if ownerPID > 0 {
+		if postState, readErr := c.coordinator.Read(); readErr == nil && postState.AutomationOwner == nil {
+			owner, _, idErr := c.identity.ProcessIdentity(ctx, ownerPID)
+			if idErr == nil {
+				if setErr := c.coordinator.SetAutomationOwner(ctx, owner); setErr == nil {
+					if retryResult, retryErr := c.coordinator.Tick(ctx, obs); retryErr == nil {
+						result = retryResult
+					}
+				}
+			}
+		}
+	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
+	return nil
 }
 
 func (c *CLI) set(ctx context.Context, args []string) error {
-	if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
-		return fmt.Errorf("usage: awake set battery-guard|lid-support on|off")
+	jsonOutput := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOutput = true
+		} else {
+			filtered = append(filtered, arg)
+		}
 	}
-	enabled := args[1] == "on"
-	switch args[0] {
+	if len(filtered) != 2 {
+		return fmt.Errorf("usage: awake set battery-guard|lid-support|battery-threshold|clamshell-timeout <value> [--json]")
+	}
+	switch filtered[0] {
 	case "battery-guard":
-		if err := c.coordinator.SetBatteryGuard(ctx, enabled); err != nil {
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set battery-guard on|off [--json]")
+		}
+		if err := c.coordinator.SetBatteryGuard(ctx, filtered[1] == "on"); err != nil {
 			return err
 		}
 	case "lid-support":
-		if err := c.coordinator.SetLidSupport(ctx, enabled); err != nil {
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set lid-support on|off [--json]")
+		}
+		if err := c.coordinator.SetLidSupport(ctx, filtered[1] == "on"); err != nil {
+			return err
+		}
+	case "display-awake":
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set display-awake on|off [--json]")
+		}
+		if err := c.coordinator.SetDisplayAwake(ctx, filtered[1] == "on"); err != nil {
+			return err
+		}
+	case "automations-ac-only":
+		if filtered[1] != "on" && filtered[1] != "off" {
+			return fmt.Errorf("usage: awake set automations-ac-only on|off [--json]")
+		}
+		if err := c.coordinator.SetAutomationsACOnly(ctx, filtered[1] == "on"); err != nil {
+			return err
+		}
+	case "battery-threshold":
+		raw := strings.TrimSuffix(strings.TrimSpace(filtered[1]), "%")
+		pct, err := strconv.Atoi(raw)
+		if err != nil {
+			return fmt.Errorf("battery threshold must be an integer percentage (%d-%d)", domain.MinBatteryGuardThreshold, domain.MaxBatteryGuardThreshold)
+		}
+		if err := c.coordinator.SetBatteryGuardThreshold(ctx, pct); err != nil {
+			return err
+		}
+	case "clamshell-timeout":
+		val := strings.ToLower(strings.TrimSpace(filtered[1]))
+		var minutes int
+		if val == "off" || val == "unlimited" || val == "0" {
+			minutes = 0
+		} else {
+			dur, err := ParseDuration(val)
+			if err != nil || dur <= 0 {
+				return fmt.Errorf("clamshell timeout must be a duration (e.g. 30m, 2h) or 'off'")
+			}
+			minutes = int(dur / time.Minute)
+		}
+		if err := c.coordinator.SetClamshellTimeoutMinutes(ctx, minutes); err != nil {
 			return err
 		}
 	default:
-		return fmt.Errorf("unknown setting %q", args[0])
+		return fmt.Errorf("unknown setting %q", filtered[0])
 	}
 	result, err := c.coordinator.Tick(ctx)
-	if err == nil {
-		c.printEvaluation(result)
+	if err != nil {
+		return err
 	}
-	return err
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
+	c.printEvaluation(result)
+	return nil
 }
 
 func (c *CLI) setup(ctx context.Context, args []string) error {
@@ -360,15 +559,102 @@ func executableFile(path string) bool {
 }
 
 func (c *CLI) rule(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: awake rule app|process|enable|disable|remove ...")
+	jsonOutput := false
+	smartMode := false
+	appPathFlag := ""
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			jsonOutput = true
+		case "--smart":
+			smartMode = true
+		case "--app-path":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--app-path requires a path")
+			}
+			appPathFlag = strings.TrimSpace(args[i+1])
+			i++
+		default:
+			filtered = append(filtered, args[i])
+		}
 	}
+	args = filtered
+	if len(args) == 0 {
+		return fmt.Errorf("usage: awake rule app|process|mode|enable|disable|remove ... [--json]")
+	}
+	var err error
 	switch args[0] {
 	case "app":
-		if len(args) != 4 {
-			return fmt.Errorf("usage: awake rule app ID NAME BUNDLE_ID")
+		if len(args) != 4 && len(args) != 5 {
+			return fmt.Errorf("usage: awake rule app ID NAME BUNDLE_ID [APP_PATH] [--smart] [--json]")
 		}
-		return c.coordinator.SetRule(ctx, domain.Rule{ID: args[1], Name: args[2], Kind: domain.RuleAppOpen, BundleID: args[3], Enabled: true})
+		appPath := appPathFlag
+		if len(args) == 5 {
+			appPath = strings.TrimSpace(args[4])
+		}
+		if smartMode {
+			if appPath == "" {
+				return fmt.Errorf("smart app rule requires an application path")
+			}
+			err = c.coordinator.SetRule(ctx, domain.Rule{
+				ID:          args[1],
+				Name:        args[2],
+				Kind:        domain.RuleWorkProcess,
+				BundleID:    args[3],
+				AppPath:     appPath,
+				Enabled:     true,
+				SmartActive: true,
+			})
+		} else {
+			err = c.coordinator.SetRule(ctx, domain.Rule{
+				ID:       args[1],
+				Name:     args[2],
+				Kind:     domain.RuleAppOpen,
+				BundleID: args[3],
+				AppPath:  appPath,
+				Enabled:  true,
+			})
+		}
+	case "mode":
+		if len(args) != 3 {
+			return fmt.Errorf("usage: awake rule mode ID app_open|work_process [--app-path PATH] [--json]")
+		}
+		targetKind := domain.RuleKind(args[2])
+		if targetKind != domain.RuleAppOpen && targetKind != domain.RuleWorkProcess {
+			return fmt.Errorf("mode must be app_open or work_process")
+		}
+		state, readErr := c.coordinator.Read()
+		if readErr != nil {
+			return readErr
+		}
+		found := false
+		for _, rule := range state.Rules {
+			if rule.ID == args[1] {
+				if appPathFlag != "" {
+					rule.AppPath = appPathFlag
+				}
+				if targetKind == domain.RuleWorkProcess {
+					if strings.TrimSpace(rule.AppPath) == "" && len(rule.ProcessNames) == 0 {
+						return fmt.Errorf("rule %q requires an app path or process name for work_process mode", args[1])
+					}
+					rule.Kind = domain.RuleWorkProcess
+					rule.SmartActive = true
+				} else {
+					if strings.TrimSpace(rule.BundleID) == "" {
+						return fmt.Errorf("rule %q requires a bundle ID for app_open mode", args[1])
+					}
+					rule.Kind = domain.RuleAppOpen
+					rule.SmartActive = false
+				}
+				err = c.coordinator.SetRule(ctx, rule)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("rule %q was not found", args[1])
+		}
 	case "process":
 		if (len(args) != 4 && len(args) != 5) || !validProcessName(args[3]) {
 			return fmt.Errorf("usage: awake rule process ID NAME EXACT_PROCESS_NAME [BUNDLE_ID]")
@@ -377,45 +663,62 @@ func (c *CLI) rule(ctx context.Context, args []string) error {
 		if len(args) == 5 {
 			bundleID = args[4]
 		}
-		return c.coordinator.SetRule(ctx, domain.Rule{ID: args[1], Name: args[2], Kind: domain.RuleWorkProcess, ProcessNames: []string{args[3]}, BundleID: bundleID, Enabled: true, SmartActive: true})
+		err = c.coordinator.SetRule(ctx, domain.Rule{ID: args[1], Name: args[2], Kind: domain.RuleWorkProcess, ProcessNames: []string{args[3]}, BundleID: bundleID, Enabled: true, SmartActive: true})
 	case "schedule":
 		if len(args) != 6 {
 			return fmt.Errorf("usage: awake rule schedule ID NAME DAYS START END")
 		}
-		days, err := parseWeekdays(args[3])
-		if err != nil {
-			return err
+		days, parseErr := parseWeekdays(args[3])
+		if parseErr != nil {
+			return parseErr
 		}
-		start, err := parseClockTime(args[4])
-		if err != nil {
-			return err
+		start, parseErr := parseClockTime(args[4])
+		if parseErr != nil {
+			return parseErr
 		}
-		end, err := parseClockTime(args[5])
-		if err != nil {
-			return err
+		end, parseErr := parseClockTime(args[5])
+		if parseErr != nil {
+			return parseErr
 		}
-		return c.coordinator.SetRule(ctx, domain.Rule{ID: args[1], Name: args[2], Kind: domain.RuleSchedule, Weekdays: days, StartMinute: start, EndMinute: end, Enabled: true})
+		err = c.coordinator.SetRule(ctx, domain.Rule{ID: args[1], Name: args[2], Kind: domain.RuleSchedule, Weekdays: days, StartMinute: start, EndMinute: end, Enabled: true})
 	case "enable", "disable", "remove":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: awake rule %s ID", args[0])
 		}
-		state, err := c.coordinator.Read()
-		if err != nil {
-			return err
-		}
 		if args[0] == "remove" {
-			return c.coordinator.RemoveRule(ctx, args[1])
-		}
-		for _, rule := range state.Rules {
-			if rule.ID == args[1] {
-				rule.Enabled = args[0] == "enable"
-				return c.coordinator.SetRule(ctx, rule)
+			err = c.coordinator.RemoveRule(ctx, args[1])
+		} else {
+			state, readErr := c.coordinator.Read()
+			if readErr != nil {
+				return readErr
+			}
+			found := false
+			for _, rule := range state.Rules {
+				if rule.ID == args[1] {
+					rule.Enabled = args[0] == "enable"
+					err = c.coordinator.SetRule(ctx, rule)
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("rule %q was not found", args[1])
 			}
 		}
-		return fmt.Errorf("rule %q was not found", args[1])
 	default:
 		return fmt.Errorf("unknown rule operation %q", args[0])
 	}
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		result, tickErr := c.coordinator.Tick(ctx)
+		if tickErr != nil {
+			return tickErr
+		}
+		return c.writeStatusJSON(result)
+	}
+	return nil
 }
 
 func statusFrom(state domain.State, evaluation domain.Evaluation) Status {
@@ -445,17 +748,22 @@ func statusFrom(state domain.State, evaluation domain.Evaluation) Status {
 		}
 	}
 	return Status{
-		Active:            evaluation.Effective,
-		BatterySuppressed: evaluation.BatterySuppressed,
-		ClamshellTimedOut: evaluation.ClamshellTimedOut,
-		BatteryGuard:      state.BatteryGuardEnabled,
-		LidSupport:        state.LidSupportEnabled,
-		LidSessionActive:  lidSessionActive,
-		SnoozedUntil:      snoozedUntil,
-		Requests:          append([]domain.Lease{}, evaluation.Requests...),
-		Rules:             rules,
-		RecoveryPending:   (state.SleepDisabledBaseline != nil && !evaluation.Effective) || state.LegacyAssertionPID != nil || state.RecoveryWarning != "",
-		RecoveryWarning:   state.RecoveryWarning,
+		Active:                  evaluation.Effective,
+		BatterySuppressed:       evaluation.BatterySuppressed,
+		ClamshellTimedOut:       evaluation.ClamshellTimedOut,
+		ThermalSuppressed:       evaluation.ThermalSuppressed,
+		BatteryGuard:            state.BatteryGuardEnabled,
+		BatteryGuardThreshold:   domain.EffectiveBatteryGuardThreshold(state),
+		LidSupport:              state.LidSupportEnabled,
+		LidSessionActive:        lidSessionActive,
+		DisplayAwake:            state.DisplayAwakeEnabled,
+		AutomationsACOnly:       state.AutomationsACOnly,
+		ClamshellTimeoutMinutes: domain.EffectiveClamshellTimeoutMinutes(state),
+		SnoozedUntil:            snoozedUntil,
+		Requests:                append([]domain.Lease{}, evaluation.Requests...),
+		Rules:                   rules,
+		RecoveryPending:         (state.SleepDisabledBaseline != nil && !evaluation.Effective) || state.LegacyAssertionPID != nil || state.RecoveryWarning != "",
+		RecoveryWarning:         state.RecoveryWarning,
 	}
 }
 
@@ -471,23 +779,31 @@ func (c *CLI) verify(ctx context.Context) error {
 	status := statusFrom(state, evaluation)
 	fmt.Fprintln(c.stdout, "Awake System Sleep Verification:")
 	if status.Active {
-		fmt.Fprintln(c.stdout, "  Status: ACTIVE (macOS is currently prevented from sleeping)")
+		fmt.Fprintln(c.stdout, "  Status: ACTIVE (system is currently prevented from sleeping)")
 	} else {
 		fmt.Fprintln(c.stdout, "  Status: INACTIVE (normal system sleep behavior)")
 	}
-	fmt.Fprintln(c.stdout, "  Native Engine: /usr/bin/caffeinate (runs without root or sudo permissions)")
+	if cp, ok := c.identity.(platform.CapabilityProvider); ok {
+		caps := cp.Capabilities()
+		fmt.Fprintf(c.stdout, "  Platform: %s (Idle Engine: %s)\n", caps.OS, caps.IdleEngine)
+		fmt.Fprintf(c.stdout, "  Lid-Closed Support: %v (%s)\n", caps.LidSupportSupported, caps.LidSupportMethod)
+		fmt.Fprintf(c.stdout, "  Display Awake Support: %v | Battery Guard Support: %v\n", caps.DisplayAwakeSupported, caps.BatterySupported)
+	} else {
+		fmt.Fprintln(c.stdout, "  Native Engine: /usr/bin/caffeinate (runs without root or sudo permissions)")
+	}
 	fmt.Fprintf(c.stdout, "  Active Requests: %d\n", len(status.Requests))
 	for _, req := range status.Requests {
 		fmt.Fprintf(c.stdout, "    - %s (%s)\n", req.Reason, req.Source)
 	}
 	fmt.Fprintf(c.stdout, "  Active Rules: %d\n", len(status.Rules))
-	fmt.Fprintln(c.stdout, "  Clamshell Support (Lid-closed): sudo /usr/bin/pmset -a disablesleep 0|1")
-	fmt.Fprintln(c.stdout, "To inspect live macOS kernel power assertions directly, run:")
-	fmt.Fprintln(c.stdout, "  pmset -g assertions")
 	return nil
 }
 
 func (c *CLI) printEvaluation(evaluation domain.Evaluation) {
+	if evaluation.ThermalSuppressed {
+		fmt.Fprintln(c.stdout, "Awake request saved; Thermal Guard is suppressing sleep prevention while Mac temperature is high.")
+		return
+	}
 	if evaluation.BatterySuppressed {
 		fmt.Fprintln(c.stdout, "Awake request saved; Battery Guard is suppressing sleep prevention until charging resumes or battery rises above 20%.")
 		return
@@ -504,10 +820,12 @@ func (c *CLI) printEvaluation(evaluation domain.Evaluation) {
 }
 
 func (c *CLI) printStatus(status Status) {
-	if status.BatterySuppressed {
-		fmt.Fprintln(c.stdout, "Status: Suppressed by Battery Guard")
+	if status.ThermalSuppressed {
+		fmt.Fprintln(c.stdout, "Status: Paused by Thermal Guard (Mac temperature is high)")
+	} else if status.BatterySuppressed {
+		fmt.Fprintf(c.stdout, "Status: Suppressed by Battery Guard (below %d%%)\n", status.BatteryGuardThreshold)
 	} else if status.ClamshellTimedOut {
-		fmt.Fprintln(c.stdout, "Status: Paused by Backpack Clamshell 2-hour timeout (on battery)")
+		fmt.Fprintf(c.stdout, "Status: Paused by Backpack Clamshell %s timeout (on battery)\n", formatTimeoutMinutes(status.ClamshellTimeoutMinutes))
 	} else if status.Active {
 		fmt.Fprintln(c.stdout, "Status: Active")
 	} else {
@@ -535,13 +853,32 @@ func (c *CLI) help() {
 	fmt.Fprintln(c.stdout, "  awake status [--json]")
 	fmt.Fprintln(c.stdout, "  awake run <command> [args...]")
 	fmt.Fprintln(c.stdout, "  awake hold <id> [--ttl <duration>]")
-	fmt.Fprintln(c.stdout, "  awake release <id>")
+	fmt.Fprintln(c.stdout, "  awake release <id> [--json]")
+	fmt.Fprintln(c.stdout, "  awake snooze [duration|off] [--json]")
+	fmt.Fprintln(c.stdout, "  awake mcp")
+	fmt.Fprintln(c.stdout, "  awake hooks install|uninstall|status claude-code")
 	fmt.Fprintln(c.stdout, "  awake tick [--automation-owner-pid PID] [--bundle-id ID ...]")
-	fmt.Fprintln(c.stdout, "  awake rule app|process|enable|disable|remove ...")
-	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support on|off")
+	fmt.Fprintln(c.stdout, "  awake rule app|process|mode|enable|disable|remove ... [--json]")
+	fmt.Fprintln(c.stdout, "  awake set battery-guard|lid-support|display-awake|automations-ac-only|battery-threshold|clamshell-timeout <value> [--json]")
 	fmt.Fprintln(c.stdout, "  awake verify")
+	fmt.Fprintln(c.stdout, "  awake doctor [--json]")
+	fmt.Fprintln(c.stdout, "  awake history [--limit N] [--json]")
 	fmt.Fprintln(c.stdout, "  awake setup")
 	fmt.Fprintln(c.stdout, "  awake recover")
+}
+
+func formatTimeoutMinutes(minutes int) string {
+	if minutes <= 0 {
+		return "unlimited"
+	}
+	if minutes%60 == 0 {
+		hours := minutes / 60
+		if hours == 1 {
+			return "1-hour"
+		}
+		return fmt.Sprintf("%d-hour", hours)
+	}
+	return fmt.Sprintf("%d-minute", minutes)
 }
 
 func containsString(values []string, wanted string) bool {
@@ -559,6 +896,17 @@ func parsePID(value string) (int, error) {
 		return 0, fmt.Errorf("PID must be a positive process identifier")
 	}
 	return pid, nil
+}
+
+func parseBoolFlag(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "yes":
+		return true, nil
+	case "false", "0", "no":
+		return false, nil
+	default:
+		return false, fmt.Errorf("expected true or false, got %q", value)
+	}
 }
 
 func validProcessName(value string) bool {
@@ -653,25 +1001,81 @@ func (c *CLI) hold(ctx context.Context, args []string) error {
 }
 
 func (c *CLI) release(ctx context.Context, args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: awake release <id>")
+	jsonOutput := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOutput = true
+		} else {
+			filtered = append(filtered, arg)
+		}
 	}
-	id := strings.TrimSpace(args[0])
+	if len(filtered) != 1 {
+		return fmt.Errorf("usage: awake release <id> [--json]")
+	}
+	id := strings.TrimSpace(filtered[0])
 	if id == "" || strings.ContainsAny(id, "\x00\n\r\t") {
-		return fmt.Errorf("invalid release id %q", args[0])
+		return fmt.Errorf("invalid release id %q", filtered[0])
 	}
 	targetID := id
-	if !strings.HasPrefix(targetID, "hold:") {
+	if !strings.HasPrefix(targetID, "hold:") && !strings.HasPrefix(targetID, "run:") {
 		targetID = "hold:" + id
 	}
 	if err := c.coordinator.Release(ctx, targetID); err != nil {
 		return err
 	}
-	_, err := c.coordinator.Tick(ctx)
+	result, err := c.coordinator.Tick(ctx)
 	if err != nil {
 		return err
 	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
 	fmt.Fprintf(c.stdout, "Released sleep prevention for %q\n", id)
+	return nil
+}
+
+func (c *CLI) snooze(ctx context.Context, args []string) error {
+	jsonOutput := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" {
+			jsonOutput = true
+		} else {
+			filtered = append(filtered, arg)
+		}
+	}
+	if len(filtered) > 1 {
+		return fmt.Errorf("usage: awake snooze [duration|off] [--json]")
+	}
+	duration := 30 * time.Minute
+	if len(filtered) == 1 {
+		val := strings.ToLower(strings.TrimSpace(filtered[0]))
+		if val == "off" || val == "0" || val == "clear" {
+			duration = 0
+		} else {
+			parsed, err := ParseDuration(val)
+			if err != nil || parsed <= 0 {
+				return fmt.Errorf("invalid snooze duration %q", filtered[0])
+			}
+			duration = parsed
+		}
+	}
+	if err := c.coordinator.Snooze(ctx, duration); err != nil {
+		return err
+	}
+	result, err := c.coordinator.Tick(ctx)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return c.writeStatusJSON(result)
+	}
+	if duration == 0 {
+		fmt.Fprintln(c.stdout, "Automations snooze cleared.")
+	} else {
+		fmt.Fprintf(c.stdout, "Automations snoozed for %v.\n", duration)
+	}
 	return nil
 }
 

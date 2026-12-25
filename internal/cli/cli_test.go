@@ -519,3 +519,278 @@ func TestOnWithLidSessionFlagAndStatusJSON(t *testing.T) {
 		t.Fatalf("expected inactive and lid_session_active=false after off: %+v", stOff)
 	}
 }
+
+func TestSingleRoundtripJSONAndNativeTickFlags(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	// 1. awake on 1h --json returns Status directly
+	if err := app.Run(context.Background(), []string{"on", "1h", "--json"}); err != nil {
+		t.Fatalf("awake on --json failed: %v", err)
+	}
+	var st Status
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode on --json: %v", err)
+	}
+	if !st.Active {
+		t.Fatalf("expected active after on --json, got %+v", st)
+	}
+
+	// 2. awake tick with native power, lid, and thermal flags + --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{
+		"tick",
+		"--automation-owner-pid", "42",
+		"--on-ac", "false",
+		"--battery-percent", "85",
+		"--lid-closed", "false",
+		"--thermal-throttled", "true",
+		"--json",
+	}); err != nil {
+		t.Fatalf("awake tick --json failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode tick --json: %v", err)
+	}
+	if st.Active || !st.ThermalSuppressed {
+		t.Fatalf("expected thermal_suppressed=true and active=false, got %+v", st)
+	}
+
+	// 3. awake set battery-guard off --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"set", "battery-guard", "off", "--json"}); err != nil {
+		t.Fatalf("awake set --json failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode set --json: %v", err)
+	}
+	if st.BatteryGuard {
+		t.Fatalf("expected battery_guard_enabled=false, got %+v", st)
+	}
+
+	// 4. awake rule app ... --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"rule", "app", "r1", "Editor", "com.example.ed", "--json"}); err != nil {
+		t.Fatalf("awake rule --json failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode rule --json: %v", err)
+	}
+	if len(st.Rules) != 1 || st.Rules[0].ID != "r1" {
+		t.Fatalf("expected rule r1 in rule --json output, got %+v", st.Rules)
+	}
+
+	// 5. awake off --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"off", "--json"}); err != nil {
+		t.Fatalf("awake off --json failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode off --json: %v", err)
+	}
+	if st.Active {
+		t.Fatalf("expected inactive after off --json, got %+v", st)
+	}
+}
+
+func TestConfigurableGuardsAndSmartAppRuleModeCLI(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	// 1. Set battery threshold to 35%
+	if err := app.Run(context.Background(), []string{"set", "battery-threshold", "35", "--json"}); err != nil {
+		t.Fatalf("set battery-threshold failed: %v", err)
+	}
+	var st Status
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatalf("decode battery-threshold status: %v", err)
+	}
+	if st.BatteryGuardThreshold != 35 {
+		t.Fatalf("expected battery_guard_threshold=35, got %d", st.BatteryGuardThreshold)
+	}
+
+	// 2. Set clamshell timeout to 1h, then off (unlimited)
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"set", "clamshell-timeout", "1h", "--json"}); err != nil {
+		t.Fatalf("set clamshell-timeout 1h failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ClamshellTimeoutMinutes != 60 {
+		t.Fatalf("expected clamshell_timeout_minutes=60, got %d", st.ClamshellTimeoutMinutes)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"set", "clamshell-timeout", "off", "--json"}); err != nil {
+		t.Fatalf("set clamshell-timeout off failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.ClamshellTimeoutMinutes != 0 {
+		t.Fatalf("expected clamshell_timeout_minutes=0 (unlimited), got %d", st.ClamshellTimeoutMinutes)
+	}
+
+	// 3. Add smart app rule and switch mode to app_open and back to work_process
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"rule", "app", "r-cursor", "Cursor", "com.cursor.Cursor", "/Applications/Cursor.app", "--smart", "--json"}); err != nil {
+		t.Fatalf("rule app --smart failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Rules) != 1 || st.Rules[0].Kind != domain.RuleWorkProcess || !st.Rules[0].SmartActive || st.Rules[0].AppPath != "/Applications/Cursor.app" {
+		t.Fatalf("unexpected smart app rule: %+v", st.Rules)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"rule", "mode", "r-cursor", "app_open", "--json"}); err != nil {
+		t.Fatalf("rule mode app_open failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Rules[0].Kind != domain.RuleAppOpen || st.Rules[0].SmartActive {
+		t.Fatalf("expected switched to app_open: %+v", st.Rules[0])
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"rule", "mode", "r-cursor", "work_process", "--json"}); err != nil {
+		t.Fatalf("rule mode work_process failed: %v", err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Rules[0].Kind != domain.RuleWorkProcess || !st.Rules[0].SmartActive {
+		t.Fatalf("expected switched back to work_process: %+v", st.Rules[0])
+	}
+}
+
+func TestDoctorAndHistoryCommands(t *testing.T) {
+	now := time.Date(2026, time.December, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	// Trigger transitions: activated -> inactive
+	if err := app.Run(context.Background(), []string{"on", "1h", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Run(context.Background(), []string{"off", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Check awake history --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"history", "--limit", "10", "--json"}); err != nil {
+		t.Fatalf("awake history --json failed: %v", err)
+	}
+	var events []store.HistoryEvent
+	if err := json.Unmarshal(outBuf.Bytes(), &events); err != nil {
+		t.Fatalf("decode history json: %v", err)
+	}
+	if len(events) < 2 || events[0].Event != "activated" || events[1].Event != "inactive" {
+		t.Fatalf("unexpected history transitions: %+v", events)
+	}
+
+	// Check awake doctor --json
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"doctor", "--json"}); err != nil {
+		t.Fatalf("awake doctor --json failed: %v", err)
+	}
+	var report DoctorReport
+	if err := json.Unmarshal(outBuf.Bytes(), &report); err != nil {
+		t.Fatalf("decode doctor json: %v", err)
+	}
+	if len(report.Checks) < 2 {
+		t.Fatalf("expected doctor checks, got %+v", report)
+	}
+}
+
+func TestDisplayAwakeACOnlyAndSnoozeCLI(t *testing.T) {
+	now := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
+	adapter := &fakeAdapter{running: make(map[string]domain.ProcessID), now: now}
+	stateStore, err := store.Open(filepath.Join(t.TempDir(), "awake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := engine.New(stateStore, adapter, func() time.Time { return now })
+	var outBuf bytes.Buffer
+	app := New(coordinator, adapter, &fakeCommandRunner{}, &outBuf, &bytes.Buffer{})
+
+	if err := app.Run(context.Background(), []string{"set", "display-awake", "on", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var st Status
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.DisplayAwake {
+		t.Fatalf("expected display_awake_enabled=true, got %+v", st)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"set", "automations-ac-only", "on", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.AutomationsACOnly {
+		t.Fatalf("expected automations_ac_only=true, got %+v", st)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"snooze", "30m", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SnoozedUntil == nil || !st.SnoozedUntil.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("expected snoozed_until=%v, got %+v", now.Add(30*time.Minute), st.SnoozedUntil)
+	}
+
+	outBuf.Reset()
+	if err := app.Run(context.Background(), []string{"snooze", "off", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	st = Status{}
+	if err := json.Unmarshal(outBuf.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SnoozedUntil != nil {
+		t.Fatalf("expected snooze cleared, got %+v", st.SnoozedUntil)
+	}
+}

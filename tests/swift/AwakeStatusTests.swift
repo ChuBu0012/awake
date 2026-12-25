@@ -117,6 +117,51 @@ struct AwakeStatusTests {
         )
         expect(!persistentLidStatus.isLidSessionActive, "isLidSessionActive must be false when persistent lidSupportEnabled is already true")
 
+        let thermalSuppressedStatus = AwakeStatus(
+            active: false,
+            batterySuppressed: false,
+            thermalSuppressed: true,
+            batteryGuardEnabled: true,
+            lidSupportEnabled: false,
+            snoozedUntil: nil,
+            requests: [AwakeStatus.Lease(id: "manual", source: "manual", reason: "Manual On", expiresAt: nil)],
+            rules: [],
+            recoveryPending: false
+        )
+        expect(thermalSuppressedStatus.isThermalSuppressed, "isThermalSuppressed must be true")
+        expect(thermalSuppressedStatus.isPausedByGuard, "isPausedByGuard must include thermal suppression")
+        expect(thermalSuppressedStatus.activeReasonSummary == "Paused by Thermal Guard", "thermal guard reason must be reported")
+
+        // Adaptive polling intervals
+        expect(StatusUpdatePolicy.refreshInterval(status: inactiveStatus, isPopoverOpen: true) == 5.0, "open popover must refresh every 5s")
+        expect(StatusUpdatePolicy.refreshInterval(status: inactiveStatus, isPopoverOpen: false) == 60.0, "idle closed popover must back off to 60s")
+        expect(StatusUpdatePolicy.refreshInterval(status: manualStatus, isPopoverOpen: false) == 15.0, "active closed popover without process rules must poll every 15s")
+        let workRuleStatus = status(rules: [AwakeStatus.Rule(id: "p1", name: "Agent", kind: "work_process", enabled: true)])
+        expect(StatusUpdatePolicy.refreshInterval(status: workRuleStatus, isPopoverOpen: false) == 5.0, "enabled work_process rule must poll every 5s")
+
+        // Configurable guard thresholds & timeout formatting
+        expect(AwakeStatus.formatTimeoutMinutes(0) == "Unlimited", "0 minutes must format as Unlimited")
+        expect(AwakeStatus.formatTimeoutMinutes(30) == "30m", "30 minutes must format as 30m")
+        expect(AwakeStatus.formatTimeoutMinutes(60) == "1h", "60 minutes must format as 1h")
+        expect(AwakeStatus.formatTimeoutMinutes(240) == "4h", "240 minutes must format as 4h")
+
+        let customGuardStatus = AwakeStatus(
+            active: false,
+            batterySuppressed: false,
+            clamshellTimedOut: true,
+            batteryGuardEnabled: true,
+            batteryGuardThreshold: 35,
+            lidSupportEnabled: true,
+            clamshellTimeoutMinutes: 60,
+            snoozedUntil: nil,
+            requests: [AwakeStatus.Lease(id: "manual", source: "manual", reason: "Manual On", expiresAt: nil)],
+            rules: [],
+            recoveryPending: false
+        )
+        expect(customGuardStatus.effectiveBatteryGuardThreshold == 35, "custom battery threshold must be preserved")
+        expect(customGuardStatus.effectiveClamshellTimeoutMinutes == 60, "custom clamshell timeout must be preserved")
+        expect(customGuardStatus.activeReasonSummary == "Paused by Backpack Clamshell limit (1h)", "clamshell timeout summary must reflect configured limit")
+
         print("AwakeStatusTests: all checks passed")
     }
 
